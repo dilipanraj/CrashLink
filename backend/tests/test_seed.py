@@ -1,7 +1,10 @@
+import json
+import os
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from unittest.mock import Mock
 from uuid import uuid4
 
 from sqlalchemy.engine import URL
@@ -56,6 +59,21 @@ class SeedTests(unittest.TestCase):
         with self.assertRaises(SeedError):
             guard(url.set(username="postgres"), cfg)
 
+    def test_seed_vault_permissions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = Path(tmp) / "credentials"
+            request = Mock(side_effect=[{"users": []}, TimeoutError()])
+            if os.name == "nt":
+                # Windows writable-file bits do not describe the ACL. The production
+                # guard must refuse an unverifiable vault before provisioning users.
+                with self.assertRaisesRegex(SeedError, "owner-only"):
+                    provision(request, vault)
+                request.assert_called_once()
+            else:
+                with self.assertRaises(TimeoutError):
+                    provision(request, vault)
+                self.assertEqual(vault.stat().st_mode & 0o777, 0o600)
+
     def test_auth_retry_and_collision(self):
         users = []
         def fake(path, payload=None):
@@ -68,6 +86,12 @@ class SeedTests(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "credentials"
+            if os.name == "nt":
+                # Exercise Auth retries independently of the real filesystem guard above.
+                vault = Mock(wraps=vault)
+                vault.exists.return_value = True
+                vault.stat.return_value.st_mode = 0o600
+                vault.read_text.return_value = json.dumps(dict.fromkeys(ACCOUNTS, "fixture"))
             recovered = False
             with self.assertRaises(TimeoutError):
                 provision(fake, vault)
@@ -75,7 +99,6 @@ class SeedTests(unittest.TestCase):
             identities = provision(fake, vault)
             self.assertEqual(identities, provision(fake, vault))
             self.assertEqual(len(users), 15)
-            self.assertEqual(vault.stat().st_mode & 0o777, 0o600)
             self.assertEqual({r["id"] for r in build(identities)["users"]}, set(identities.values()))
             users[0]["app_metadata"] = {}
             with self.assertRaises(SeedError):
