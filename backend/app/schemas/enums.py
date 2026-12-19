@@ -57,6 +57,14 @@ class ResponderVerificationStatus(str, Enum):
     REJECTED = "REJECTED"
 
 
+class ResponderSkill(str, Enum):
+    FIRST_AID = "FIRST_AID"
+    CPR = "CPR"
+    BLEEDING_CONTROL = "BLEEDING_CONTROL"
+    SCENE_SAFETY = "SCENE_SAFETY"
+    EMS_COORDINATION = "EMS_COORDINATION"
+
+
 class ResponderResponseStatus(str, Enum):
     INVITED = "INVITED"
     ACCEPTED = "ACCEPTED"

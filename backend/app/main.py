@@ -249,6 +249,19 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             create_ai_router(get_current_user, publish_incident_event),
             prefix=api_prefix,
         )
+
+    # Dilipan's ambulance factory owns dispatch persistence and lifecycle
+    # rules. Mount it once with the shared auth dependency and filtered
+    # post-commit event publisher required by the API contract.
+    try:
+        from .routes.ambulances import create_ambulance_router
+    except (ImportError, RuntimeError) as exc:
+        logger.warning("Ambulance router unavailable during app startup: %s", type(exc).__name__)
+    else:
+        app.include_router(
+            create_ambulance_router(get_current_user, publish_incident_event),
+            prefix=api_prefix,
+        )
     # The WebSocket contract is intentionally outside the REST /api/v1 prefix.
     app.include_router(websocket_router)
     return app
