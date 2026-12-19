@@ -1,0 +1,197 @@
+"""CrashLink FastAPI application entrypoint and shared HTTP behavior."""
+
+from __future__ import annotations
+
+import logging
+from typing import Any
+
+from fastapi import FastAPI, Request
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from slowapi import Limiter
+from slowapi.errors import RateLimitExceeded
+from slowapi.middleware import SlowAPIMiddleware
+from slowapi.util import get_remote_address
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.cors import CORSMiddleware
+
+from .config import Settings, get_settings
+from .routes.alerts import router as alerts_router
+from .routes.contacts import router as contacts_router
+from .routes.hospitals import router as hospitals_router
+from .routes.incidents import router as incidents_router
+from .routes.responders import router as responders_router
+from .routes.users import router as users_router
+from .routes.websocket import router as websocket_router
+
+
+logger = logging.getLogger(__name__)
+
+
+def _error_payload(message: str, error_code: str, details: Any | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "success": False,
+        "message": message,
+        "error_code": error_code,
+    }
+    if details is not None:
+        payload["details"] = details
+    return payload
+
+
+def _exception_message(detail: Any, fallback: str) -> str:
+    if isinstance(detail, str) and detail:
+        return detail
+    if isinstance(detail, dict):
+        message = detail.get("message")
+        if isinstance(message, str) and message:
+            return message
+    return fallback
+
+
+def _database_ready(settings: Settings) -> bool:
+    """Check readiness through Dilipan's database module without leaking errors."""
+
+    if not settings.database_url:
+        return False
+    try:
+        from .database import check_database_health
+
+        return bool(check_database_health())
+    except Exception:
+        # Connection, configuration, and driver details must not reach clients.
+        logger.warning("Database readiness check failed", exc_info=True)
+        return False
+
+
+async def _http_exception_handler(_request: Request, exc: StarletteHTTPException) -> JSONResponse:
+    status = exc.status_code
+    error_code = f"HTTP_{status}"
+    details = None
+    if isinstance(exc.detail, dict):
+        error_code = str(exc.detail.get("error_code") or error_code)
+        details = exc.detail.get("details")
+    return JSONResponse(
+        status_code=status,
+        content=_error_payload(
+            _exception_message(exc.detail, "Request failed"),
+            error_code,
+            details,
+        ),
+        headers=exc.headers,
+    )
+
+
+async def _validation_exception_handler(
+    _request: Request,
+    exc: RequestValidationError,
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=422,
+        content=_error_payload(
+            "Request validation failed",
+            "VALIDATION_ERROR",
+            jsonable_encoder(exc.errors()),
+        ),
+    )
+
+
+async def _rate_limit_exception_handler(_request: Request, _exc: RateLimitExceeded) -> JSONResponse:
+    return JSONResponse(
+        status_code=429,
+        content=_error_payload("Rate limit exceeded", "RATE_LIMIT_EXCEEDED"),
+    )
+
+
+async def _unhandled_exception_handler(_request: Request, exc: Exception) -> JSONResponse:
+    logger.error(
+        "Unhandled application error",
+        exc_info=(type(exc), exc, exc.__traceback__),
+    )
+    return JSONResponse(
+        status_code=500,
+        content=_error_payload("Internal server error", "INTERNAL_ERROR"),
+    )
+
+
+def create_app(settings: Settings | None = None) -> FastAPI:
+    """Build the application, keeping settings injectable for offline tests."""
+
+    config = settings or get_settings()
+    api_prefix = config.api_prefix.rstrip("/") or ""
+    rate_limits = [
+        limit.strip()
+        for limit in config.rate_limit_default.split(",")
+        if limit.strip()
+    ]
+    limiter = Limiter(
+        key_func=get_remote_address,
+        default_limits=rate_limits,
+    )
+
+    app = FastAPI(title=config.app_name, version="1.0.0")
+    app.state.settings = config
+    app.state.limiter = limiter
+    app.add_middleware(SlowAPIMiddleware)
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=config.cors_origins_list,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
+    app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
+    app.add_exception_handler(RequestValidationError, _validation_exception_handler)
+    app.add_exception_handler(RateLimitExceeded, _rate_limit_exception_handler)
+    app.add_exception_handler(Exception, _unhandled_exception_handler)
+
+    @app.get(f"{api_prefix}/health", tags=["health"])
+    @limiter.limit("60/minute")
+    async def health(request: Request) -> JSONResponse:
+        del request  # Required by SlowAPI for the route decorator.
+        database_ready = _database_ready(config)
+        if database_ready:
+            return JSONResponse(
+                status_code=200,
+                content={
+                    "success": True,
+                    "message": "CrashLink service is ready",
+                    "data": {
+                        "service": "ready",
+                        "database": "ready",
+                        "environment": config.app_env,
+                        "demo_mode": config.demo_mode,
+                    },
+                },
+            )
+        return JSONResponse(
+            status_code=503,
+            content=_error_payload(
+                "CrashLink service is running but the database is not ready",
+                "DATABASE_NOT_READY",
+                {
+                    "service": "ready",
+                    "database": "not_ready",
+                    "environment": config.app_env,
+                    "demo_mode": config.demo_mode,
+                },
+            ),
+        )
+
+    for router in (
+        users_router,
+        contacts_router,
+        incidents_router,
+        responders_router,
+        hospitals_router,
+        alerts_router,
+    ):
+        app.include_router(router, prefix=api_prefix)
+    # The WebSocket contract is intentionally outside the REST /api/v1 prefix.
+    app.include_router(websocket_router)
+    return app
+
+
+app = create_app()
+

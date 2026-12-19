@@ -1,0 +1,178 @@
+"""Incident creation, lifecycle, GPS, and timeline routes."""
+
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from sqlalchemy.orm import Session
+
+from ..config import Settings
+from ..dependencies import get_app_settings, get_current_user, get_db
+from ..models import User
+from ..schemas import IncidentCreate, IncidentLocationUpdate, SuccessEnvelope
+from ..services.incident_service import (
+    IncidentConflictError,
+    IncidentForbiddenError,
+    IncidentNotFoundError,
+    StaleGPSUpdateError,
+    cancel_incident,
+    confirm_incident,
+    create_incident,
+    get_incident_for_user,
+    incident_to_read,
+    list_incidents,
+    list_timeline,
+    resolve_incident,
+    update_incident_location,
+)
+
+
+router = APIRouter(tags=["incidents"])
+
+
+def _raise_service_error(exc: Exception) -> None:
+    if isinstance(exc, IncidentNotFoundError):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail={"message": str(exc), "error_code": "INCIDENT_NOT_FOUND"},
+        )
+    if isinstance(exc, IncidentForbiddenError):
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail={"message": str(exc), "error_code": "INCIDENT_FORBIDDEN"},
+        )
+    raise HTTPException(
+        status_code=status.HTTP_409_CONFLICT,
+        detail={"message": str(exc), "error_code": "INCIDENT_CONFLICT"},
+    )
+
+
+def _incident_envelope(message: str, incident):
+    return {"success": True, "message": message, "data": incident_to_read(incident)}
+
+
+@router.post("/incidents", response_model=SuccessEnvelope)
+def create(
+    payload: IncidentCreate,
+    response: Response,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        mutation = create_incident(db, owner=current_user, payload=payload)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    response.status_code = status.HTTP_201_CREATED if mutation.created else status.HTTP_200_OK
+    return _incident_envelope("Incident created" if mutation.created else "Incident already exists", mutation.incident)
+
+
+@router.get("/incidents", response_model=SuccessEnvelope)
+def list_all(
+    limit: int = Query(default=20, ge=1, le=100),
+    offset: int = Query(default=0, ge=0),
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    page = list_incidents(db, user=current_user, limit=limit, offset=offset)
+    return {"success": True, "message": "Incidents returned", "data": page}
+
+
+@router.get("/incidents/{incident_id}", response_model=SuccessEnvelope)
+def read(
+    incident_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        incident = get_incident_for_user(db, current_user, incident_id)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    return _incident_envelope("Incident returned", incident)
+
+
+@router.post("/incidents/{incident_id}/confirm", response_model=SuccessEnvelope)
+def confirm(
+    incident_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        mutation = confirm_incident(db, user=current_user, incident_id=incident_id)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    return _incident_envelope("Incident confirmed" if mutation.changed else "Incident already active", mutation.incident)
+
+
+@router.post("/incidents/{incident_id}/cancel", response_model=SuccessEnvelope)
+def cancel(
+    incident_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        mutation = cancel_incident(db, user=current_user, incident_id=incident_id)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    return _incident_envelope("Incident cancelled" if mutation.changed else "Incident already cancelled", mutation.incident)
+
+
+@router.post("/incidents/{incident_id}/resolve", response_model=SuccessEnvelope)
+def resolve(
+    incident_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        mutation = resolve_incident(db, user=current_user, incident_id=incident_id)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    return _incident_envelope("Incident resolved" if mutation.changed else "Incident already resolved", mutation.incident)
+
+
+@router.patch("/incidents/{incident_id}/location", response_model=SuccessEnvelope)
+def update_location(
+    incident_id: UUID,
+    payload: IncidentLocationUpdate,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
+):
+    try:
+        mutation = update_incident_location(
+            db,
+            user=current_user,
+            incident_id=incident_id,
+            payload=payload,
+            gps_stale_seconds=settings.gps_stale_seconds,
+        )
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        code = "GPS_STALE" if isinstance(exc, StaleGPSUpdateError) else "INCIDENT_CONFLICT"
+        if isinstance(exc, IncidentNotFoundError):
+            code = "INCIDENT_NOT_FOUND"
+        elif isinstance(exc, IncidentForbiddenError):
+            code = "INCIDENT_FORBIDDEN"
+        status_code = (
+            status.HTTP_404_NOT_FOUND
+            if isinstance(exc, IncidentNotFoundError)
+            else status.HTTP_403_FORBIDDEN
+            if isinstance(exc, IncidentForbiddenError)
+            else status.HTTP_409_CONFLICT
+        )
+        raise HTTPException(
+            status_code=status_code,
+            detail={"message": str(exc), "error_code": code},
+        )
+    return _incident_envelope("Incident location updated", mutation.incident)
+
+
+@router.get("/incidents/{incident_id}/timeline", response_model=SuccessEnvelope)
+def timeline(
+    incident_id: UUID,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    try:
+        events = list_timeline(db, user=current_user, incident_id=incident_id)
+    except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
+        _raise_service_error(exc)
+    return {"success": True, "message": "Incident timeline returned", "data": {"items": events}}
+
