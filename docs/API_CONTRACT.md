@@ -300,3 +300,56 @@ From backend with local PostgreSQL tools installed, use a fresh private director
   DATABASE_URL=postgresql://localhost/offline CRASHLINK_TEST_SOCKET="$d" .venv/bin/python -m pytest -q
 )
 ```
+
+## Phase 5 analytics integration
+
+Fahima registers `app.include_router(create_analytics_router(current_user), prefix="/api/v1")` from `app.routes.analytics`. Inject the verified Supabase profile dependency. Each request rechecks active ADMIN membership in PostgreSQL. Return 403 for denied access and 422 for invalid filters. Use shared validation error handling. Responses are private and marked no-store.
+
+All six GET routes share the following query parameters.
+
+- `dataset` defaults to SYNTHETIC_DEMO. LIVE_DEMO selects non-synthetic demo incidents. ALL_DEMO combines both. Only demo_mode=true rows qualify. The source SIMULATED_CRASH is independent of dataset.
+- `start_at` inclusive and `end_at` exclusive select incident detected_at, including for dispatch statistics. Use ISO 8601 timestamps with timezone offsets. For a local date send midnight in Asia/Kolkata through the following midnight, encoding the plus sign in +05:30. Omit either bound for an open interval.
+- Optional `severity`, `incident_type`, `source` and `status` use the incident dictionary enums. Missing severity groups under UNKNOWN. Counts include ACTIVE and RESOLVED only. CANCELLED and POSSIBLE_CRASH filters yield empty results. Select ROAD_ACCIDENT to restrict a chart to road accidents.
+- For lists, `total` counts groups before pagination. Use `limit` (default 20, maximum 100) and `offset` (default 0). Fetch every page before rendering a complete heatmap or chart. Only populated buckets are returned. Summary total counts incidents.
+
+Every data object includes dataset, disclosure and timezone. Taniya should display the disclosure with every chart and avoid combining pages from different filter selections.
+
+| GET under /api/v1/analytics | Data fields and ordering |
+| --- | --- |
+| /summary | total, active, resolved, by_status, by_severity, by_type, by_source, by_dataset. Distributions map observed labels to counts. |
+| /hotspots | grid_degrees and points with latitude, longitude, count, weight and by_severity. Largest count first, then ascending latitude and longitude. |
+| /hourly | items with hour (0–23 local time across dates) and count in ascending hour order |
+| /daily | items with day (YYYY-MM-DD local date) and count in ascending date order |
+| /locations | items with location and count, descending count then name. Only the eight demo locality labels are allowed. Everything else groups under Other / unknown. |
+| /response-times | unit, dispatches, by_dispatch_status, response and resolution. Each time metric has sample_size, mean, min and max. |
+
+Hotspots use the incident pin once per incident. Tracking samples and timeline events never multiply counts. PostgreSQL skips invalid or missing pins and groups by floor of each coordinate times cells_per_degree. The default 100 gives 0.01° cells. Server choices 10, 20, 50 and 100 are fixed at router registration. World upper edges belong to the final cell. Only centers leave the API. Weight equals observed frequency. Cell size varies geographically, nearby points can cross boundaries and sparse cells can reveal approximate areas. Keep admin access restricted. These demonstration results cannot predict crashes or establish real-world road danger.
+
+Dispatch totals count all assignments including retries that created new dispatches. Response measures seconds from assigned_at to arrived_at for ON_SCENE, PATIENT_PICKED_UP, TRANSPORTING or COMPLETED, excluding reversed lifecycle timestamps. Missing intermediate stages do not invalidate an otherwise observed arrival. Resolution measures seconds from confirmed_at to resolved_at once per RESOLVED incident with chronological detection, confirmation and resolution. Each metric requires both endpoints and reports its own denominator. Render null as unavailable when sample_size is zero.
+
+Example response for GET /analytics/response-times?dataset=SYNTHETIC_DEMO
+
+```json
+{
+  "success": true,
+  "message": "Demonstration analytics",
+  "data": {
+    "dataset": "SYNTHETIC_DEMO",
+    "disclosure": "Synthetic historical demonstration data",
+    "timezone": "Asia/Kolkata",
+    "unit": "seconds",
+    "dispatches": 150,
+    "by_dispatch_status": {"COMPLETED": 150},
+    "response": {"sample_size": 150, "mean": 634.4, "min": 240, "max": 1080},
+    "resolution": {"sample_size": 150, "mean": 2159.2733333333335, "min": 1190, "max": 3179}
+  }
+}
+```
+
+Example synthetic points entry for Leaflet
+
+```json
+{"latitude":13.005,"longitude":80.215,"weight":14,"count":14,"by_severity":{"UNKNOWN":0,"LOW":5,"MEDIUM":3,"HIGH":4,"CRITICAL":2}}
+```
+
+Use the disposable PostgreSQL instructions above for the full suite. The tests use generated fixtures and never require live data.
