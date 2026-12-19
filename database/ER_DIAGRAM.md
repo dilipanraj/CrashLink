@@ -1,11 +1,15 @@
 # CrashLink V3 entity relationships
 
-Each edge is labelled with the child foreign key. A circle indicates optional participation, a bar indicates one and a crow’s foot indicates many. The external Supabase Auth identity maps to `users.id`. See the [data dictionary](DATA_DICTIONARY.md) for non-key fields and constraints.
+Each edge is labelled with the child foreign key. A circle indicates optional participation, a bar indicates one and a crow’s foot indicates many. `auth_users` represents the external Supabase table `auth.users`. The profile ID references its primary key with ON DELETE RESTRICT. See the [data dictionary](DATA_DICTIONARY.md) for non-key fields and constraints.
 
 ```mermaid
 erDiagram
-    users {
+    auth_users {
         uuid id PK
+    }
+    auth_users ||--o| users : "id"
+    users {
+        uuid id PK, FK
     }
     emergency_contacts {
         uuid id PK

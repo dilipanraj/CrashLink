@@ -31,3 +31,9 @@ Taniya owns frontend/ exclusively. No direct browser writes to application table
 - Publish API_CONTRACT.md with request/response examples before frontend integration. Frontend may use isolated typed fixtures for development, but all production/demo actions must use real APIs.
 - Commit small changes after approval, open PRs, review tests, merge foundation first, then services and UI. Rebase or merge main into feature branches with approval. Lead reviews and merges.
 - Keep .env, tokens, local databases and private data out of Git. Provide .env.example only.
+
+## Database configuration for Fahima and Dilipan
+
+- Fahima should include `-r requirements-db.txt` in the backend requirements and use `app.database.get_db` for requests. Services own commit boundaries. Keep Supabase Auth token and assignment checks in the backend. The shared runtime login can read across application users.
+- Only the restricted session pooler URL belongs in the backend's `DATABASE_URL`. The runtime must authenticate as `crashlink_runtime`. Never deploy the migration environment file to FastAPI.
+- Dilipan maintains `backend/.env.migrations` using `backend/migrations/.env.example` as the template. Only Alembic reads `MIGRATION_DATABASE_URL`. Keep the privileged URL out of the application environment and frontend.

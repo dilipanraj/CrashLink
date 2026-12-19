@@ -1,0 +1,5 @@
+# Include with -r requirements-db.txt in the shared backend requirements.
+SQLAlchemy==2.0.59
+psycopg[binary]==3.3.10
+alembic==1.20.1
+python-dotenv==1.2.4

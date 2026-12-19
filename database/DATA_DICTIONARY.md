@@ -8,7 +8,7 @@ SQLAlchemy models and Alembic migrations are authoritative; keep schema.sql, see
 
 | Column | Type and constraints |
 | --- | --- |
-| `id` | UUID PK (Supabase Auth ID) |
+| `id` | UUID PK FK auth.users |
 | `full_name` | VARCHAR(120) |
 | `email` | VARCHAR(255) UNIQUE |
 | `phone` | VARCHAR(20) nullable |
@@ -19,6 +19,8 @@ SQLAlchemy models and Alembic migrations are authoritative; keep schema.sql, see
 | `is_active` | BOOLEAN |
 | `created_at` | TIMESTAMPTZ |
 | `updated_at` | TIMESTAMPTZ |
+
+The 16 application tables contain 167 columns and 23 foreign keys including the external reference to `auth.users(id)`. This reference uses ON DELETE RESTRICT and is DEFERRABLE INITIALLY IMMEDIATE. Supabase owns the identity and its UUID. A profile cannot survive commit without a matching identity.
 
 Roles: VICTIM, RESPONDER, AMBULANCE_DRIVER, HOSPITAL_STAFF, ADMIN. Public sign-up creates only VICTIM; never accept privilege from client metadata. A victim may report as a witness.
 
