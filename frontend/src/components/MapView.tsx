@@ -8,7 +8,7 @@ import {
   useMap,
 } from 'react-leaflet'
 import L from 'leaflet'
-import 'leaflet.heat'
+import { HeatLayer } from 'leaflet.heat'
 import { Crosshair, Navigation } from 'lucide-react'
 import type { DashboardIncident } from '../services/fixtures/dashboardFixtures'
 import type { GeolocationState } from '../hooks/useGeolocation'
@@ -51,7 +51,7 @@ function SelectedIncidentFlyer({
   return null
 }
 
-function HeatmapLayer({ hotspots }: { hotspots: HotspotPoint[] }) {
+export function HeatmapLayer({ hotspots }: { hotspots: HotspotPoint[] }) {
   const map = useMap()
 
   useEffect(() => {
@@ -61,10 +61,11 @@ function HeatmapLayer({ hotspots }: { hotspots: HotspotPoint[] }) {
       p.longitude,
       p.weight,
     ])
-    const layer = L.heatLayer(latlngs, {
+    const layer = new HeatLayer(latlngs, {
+      max: hotspots.reduce((max,p)=>Math.max(max,p.weight),1),
       radius: 32,
       blur: 22,
-      maxZoom: 15,
+      maxZoom: 12,
       gradient: {
         0.2: '#16a34a',
         0.5: '#facc15',
@@ -72,6 +73,7 @@ function HeatmapLayer({ hotspots }: { hotspots: HotspotPoint[] }) {
         1.0: '#dc2626',
       },
     })
+    if (!(layer instanceof L.Layer)) throw new Error("Incompatible Leaflet layer")
     layer.addTo(map)
     return () => {
       map.removeLayer(layer)
