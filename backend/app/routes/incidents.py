@@ -25,6 +25,7 @@ from ..services.incident_service import (
     resolve_incident,
     update_incident_location,
 )
+from .websocket import make_incident_event
 
 
 router = APIRouter(tags=["incidents"])
@@ -63,6 +64,13 @@ def _schedule_ai_assessment(background_tasks: BackgroundTasks, mutation, publish
         )
 
 
+def _schedule_realtime_event(background_tasks: BackgroundTasks, publisher, event_type: str, incident) -> None:
+    background_tasks.add_task(
+        publisher,
+        make_incident_event(event_type, incident.id, {"status": incident.status}),
+    )
+
+
 @router.post("/incidents", response_model=SuccessEnvelope)
 def create(
     payload: IncidentCreate,
@@ -77,6 +85,8 @@ def create(
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
     _schedule_ai_assessment(background_tasks, mutation, publisher)
+    if mutation.changed:
+        _schedule_realtime_event(background_tasks, publisher, "INCIDENT_CREATED", mutation.incident)
     response.status_code = status.HTTP_201_CREATED if mutation.created else status.HTTP_200_OK
     return _incident_envelope("Incident created" if mutation.created else "Incident already exists", mutation.incident)
 
@@ -118,32 +128,42 @@ def confirm(
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
     _schedule_ai_assessment(background_tasks, mutation, publisher)
+    if mutation.changed:
+        _schedule_realtime_event(background_tasks, publisher, "INCIDENT_CONFIRMED", mutation.incident)
     return _incident_envelope("Incident confirmed" if mutation.changed else "Incident already active", mutation.incident)
 
 
 @router.post("/incidents/{incident_id}/cancel", response_model=SuccessEnvelope)
 def cancel(
     incident_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = cancel_incident(db, user=current_user, incident_id=incident_id)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
+    if mutation.changed:
+        _schedule_realtime_event(background_tasks, publisher, "INCIDENT_CANCELLED", mutation.incident)
     return _incident_envelope("Incident cancelled" if mutation.changed else "Incident already cancelled", mutation.incident)
 
 
 @router.post("/incidents/{incident_id}/resolve", response_model=SuccessEnvelope)
 def resolve(
     incident_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = resolve_incident(db, user=current_user, incident_id=incident_id)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
+    if mutation.changed:
+        _schedule_realtime_event(background_tasks, publisher, "INCIDENT_RESOLVED", mutation.incident)
     return _incident_envelope("Incident resolved" if mutation.changed else "Incident already resolved", mutation.incident)
 
 
@@ -151,9 +171,11 @@ def resolve(
 def update_location(
     incident_id: UUID,
     payload: IncidentLocationUpdate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = update_incident_location(
@@ -180,6 +202,7 @@ def update_location(
             status_code=status_code,
             detail={"message": str(exc), "error_code": code},
         )
+    _schedule_realtime_event(background_tasks, publisher, "VICTIM_LOCATION_UPDATED", mutation.incident)
     return _incident_envelope("Incident location updated", mutation.incident)
 
 

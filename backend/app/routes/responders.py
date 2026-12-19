@@ -3,12 +3,12 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..dependencies import get_app_settings, get_current_user, get_db
+from ..dependencies import get_app_settings, get_current_user, get_db, get_event_publisher
 from ..models import Incident, Responder, ResponderResponse, User
 from ..schemas import SuccessEnvelope
 from ..schemas.responders import (
@@ -34,6 +34,7 @@ from ..services.responder_service import (
     update_location,
     update_response_status,
 )
+from .websocket import make_incident_event
 
 
 router = APIRouter(tags=["responders"])
@@ -54,6 +55,10 @@ def _raise_service_error(exc: Exception) -> None:
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": str(exc), "error_code": "RESPONDER_CONFLICT"},
     )
+
+
+def _schedule_event(background_tasks: BackgroundTasks, publisher, event_type: str, incident_id, data=None) -> None:
+    background_tasks.add_task(publisher, make_incident_event(event_type, incident_id, data))
 
 
 def _incident_for_nearby(db: Session, user: User, incident_id: UUID) -> Incident:
@@ -172,10 +177,12 @@ def my_invitations(
 
 @router.get("/responders/nearby", response_model=SuccessEnvelope)
 def nearby(
+    background_tasks: BackgroundTasks,
     incident_id: UUID = Query(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
+    publisher=Depends(get_event_publisher),
 ):
     incident = _incident_for_nearby(db, current_user, incident_id)
     now = datetime.now(UTC)
@@ -201,6 +208,14 @@ def nearby(
         "items": [response_to_view(response, incident) for response, _distance in matches],
         "total": len(matches),
     }
+    for response, _distance in matches:
+        _schedule_event(
+            background_tasks,
+            publisher,
+            "RESPONDER_INVITED",
+            incident.id,
+            {"response_id": str(response.id)},
+        )
     return {"success": True, "message": "Nearby responders returned", "data": page}
 
 
@@ -208,8 +223,10 @@ def nearby(
 def accept(
     response_id: UUID,
     payload: ResponderAccept,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         invitation = accept_invitation(
@@ -221,19 +238,29 @@ def accept(
         )
     except (ResponderConflictError, ResponderForbiddenError, ResponderNotFoundError) as exc:
         _raise_service_error(exc)
+    _schedule_event(
+        background_tasks,
+        publisher,
+        "RESPONDER_ACCEPTED",
+        invitation.incident_id,
+        {"response_id": invitation.response_id, "responder_user_id": str(current_user.id)},
+    )
     return {"success": True, "message": "Responder invitation accepted", "data": invitation}
 
 
 @router.post("/responder-responses/{response_id}/decline", response_model=SuccessEnvelope)
 def decline(
     response_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         invitation = decline_invitation(db, current_user, response_id, now=datetime.now(UTC))
     except (ResponderConflictError, ResponderForbiddenError, ResponderNotFoundError) as exc:
         _raise_service_error(exc)
+    _schedule_event(background_tasks, publisher, "RESPONDER_DECLINED", invitation.incident_id, {"response_id": invitation.response_id})
     return {"success": True, "message": "Responder invitation declined", "data": invitation}
 
 
@@ -241,8 +268,10 @@ def decline(
 def status_update(
     response_id: UUID,
     payload: ResponderStatusUpdate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         invitation = update_response_status(
@@ -254,15 +283,25 @@ def status_update(
         )
     except (ResponderConflictError, ResponderForbiddenError, ResponderNotFoundError) as exc:
         _raise_service_error(exc)
+    if payload.status.value == "ON_SCENE":
+        _schedule_event(
+            background_tasks,
+            publisher,
+            "RESPONDER_ON_SCENE",
+            invitation.incident_id,
+            {"response_id": invitation.response_id, "responder_user_id": str(current_user.id)},
+        )
     return {"success": True, "message": "Responder status updated", "data": invitation}
 
 
 @router.post("/responder-responses/{response_id}/escalate", response_model=SuccessEnvelope)
 def escalate(
     response_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
     settings: Settings = Depends(get_app_settings),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         page = escalate_invitation(
@@ -275,4 +314,13 @@ def escalate(
         )
     except (ResponderConflictError, ResponderForbiddenError, ResponderNotFoundError) as exc:
         _raise_service_error(exc)
+    incident_id = db.scalar(select(ResponderResponse.incident_id).where(ResponderResponse.id == response_id))
+    if incident_id is not None:
+        _schedule_event(
+            background_tasks,
+            publisher,
+            "RESPONDER_ESCALATED",
+            incident_id,
+            {"response_id": str(response_id), "responder_user_id": str(current_user.id)},
+        )
     return {"success": True, "message": "Responder assistance escalated", "data": page}

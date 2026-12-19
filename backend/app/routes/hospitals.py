@@ -3,11 +3,11 @@
 from datetime import UTC, datetime
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..dependencies import get_app_settings, get_current_user, get_db
+from ..dependencies import get_app_settings, get_current_user, get_db, get_event_publisher
 from ..models import User
 from ..schemas import SuccessEnvelope
 from ..schemas.hospitals import HospitalAvailabilityUpdate, PrealertCreate, PrealertStatusUpdate
@@ -24,6 +24,7 @@ from ..services.hospital_service import (
     update_prealert_status,
 )
 from ..services.incident_service import IncidentForbiddenError, IncidentNotFoundError, get_incident_for_user
+from .websocket import make_incident_event
 
 
 router = APIRouter(tags=["hospitals"])
@@ -44,6 +45,10 @@ def _raise_service_error(exc: Exception) -> None:
         status_code=status.HTTP_409_CONFLICT,
         detail={"message": str(exc), "error_code": "HOSPITAL_CONFLICT"},
     )
+
+
+def _schedule_event(background_tasks: BackgroundTasks, publisher, event_type: str, incident_id, data=None) -> None:
+    background_tasks.add_task(publisher, make_incident_event(event_type, incident_id, data))
 
 
 @router.get("/hospitals", response_model=SuccessEnvelope)
@@ -105,8 +110,10 @@ def change_availability(
 @router.post("/hospitals/prealert", response_model=SuccessEnvelope, status_code=status.HTTP_201_CREATED)
 def prealert(
     payload: PrealertCreate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         result = create_prealert(
@@ -118,6 +125,13 @@ def prealert(
         )
     except (HospitalConflictError, HospitalForbiddenError, HospitalNotFoundError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
+    _schedule_event(
+        background_tasks,
+        publisher,
+        "HOSPITAL_PREALERT_CREATED",
+        result.incident_id,
+        {"prealert_id": result.id, "hospital_id": result.hospital_id},
+    )
     return {"success": True, "message": "Hospital prealert created", "data": result}
 
 
@@ -141,8 +155,10 @@ def my_prealerts(
 def change_prealert_status(
     prealert_id: UUID,
     payload: PrealertStatusUpdate,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         result = update_prealert_status(
@@ -155,4 +171,17 @@ def change_prealert_status(
         )
     except (HospitalConflictError, HospitalForbiddenError, HospitalNotFoundError) as exc:
         _raise_service_error(exc)
+    event_type = {
+        "ACCEPTED": "HOSPITAL_ACCEPTED",
+        "REJECTED": "HOSPITAL_REJECTED",
+        "PATIENT_ARRIVED": "PATIENT_ARRIVED",
+    }.get(result.status.value)
+    if event_type:
+        _schedule_event(
+            background_tasks,
+            publisher,
+            event_type,
+            result.incident_id,
+            {"prealert_id": result.id, "hospital_id": result.hospital_id, "status": result.status.value},
+        )
     return {"success": True, "message": "Hospital prealert status updated", "data": result}
