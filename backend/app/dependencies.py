@@ -40,6 +40,12 @@ def get_app_settings(request: Request) -> Settings:
     return getattr(request.app.state, "settings", get_settings())
 
 
+def get_event_publisher(request: Request):
+    """Return the app-scoped, incident/role-filtered async event publisher."""
+
+    return request.app.state.publish_incident_event
+
+
 def _auth_http_error(message: str, error_code: str, code: int = status.HTTP_401_UNAUTHORIZED) -> HTTPException:
     headers = {"WWW-Authenticate": "Bearer"} if code == status.HTTP_401_UNAUTHORIZED else None
     return HTTPException(

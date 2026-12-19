@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from uuid import UUID, uuid4
 
 import unittest
+from unittest.mock import AsyncMock, patch
 from pydantic import ValidationError
 from fastapi.testclient import TestClient
 
@@ -312,10 +313,14 @@ class IncidentRouteTests(unittest.TestCase):
             "idempotency_key": "route-sos-key",
         }
 
-        created = client.post("/api/v1/incidents", json=payload)
+        with patch("app.routes.incidents.run_assessment", new_callable=AsyncMock) as worker:
+            created = client.post("/api/v1/incidents", json=payload)
         self.assertEqual(created.status_code, 201)
         self.assertEqual(created.json()["data"]["status"], "ACTIVE")
         created_incident = next(row for row in db.added if isinstance(row, Incident))
+        worker.assert_awaited_once()
+        self.assertEqual(worker.await_args.args[:2], (created_incident.id, created_incident.reported_by))
+        self.assertEqual(db.commits, 1)
 
         db.scalar_values = [created_incident, None]
         db.scalars_values = [[]]

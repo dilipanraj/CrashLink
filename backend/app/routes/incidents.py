@@ -2,13 +2,14 @@
 
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response, status
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, Response, status
 from sqlalchemy.orm import Session
 
 from ..config import Settings
-from ..dependencies import get_app_settings, get_current_user, get_db
+from ..dependencies import get_app_settings, get_current_user, get_db, get_event_publisher
 from ..models import User
 from ..schemas import IncidentCreate, IncidentLocationUpdate, SuccessEnvelope
+from ..services.ai_service import run_assessment
 from ..services.incident_service import (
     IncidentConflictError,
     IncidentForbiddenError,
@@ -50,17 +51,32 @@ def _incident_envelope(message: str, incident):
     return {"success": True, "message": message, "data": incident_to_read(incident)}
 
 
+def _schedule_ai_assessment(background_tasks: BackgroundTasks, mutation, publisher) -> None:
+    """Queue advisory inference only after the incident service committed ACTIVE."""
+
+    if mutation.changed and mutation.incident.status == "ACTIVE":
+        background_tasks.add_task(
+            run_assessment,
+            mutation.incident.id,
+            mutation.incident.reported_by,
+            publisher,
+        )
+
+
 @router.post("/incidents", response_model=SuccessEnvelope)
 def create(
     payload: IncidentCreate,
     response: Response,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = create_incident(db, owner=current_user, payload=payload)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
+    _schedule_ai_assessment(background_tasks, mutation, publisher)
     response.status_code = status.HTTP_201_CREATED if mutation.created else status.HTTP_200_OK
     return _incident_envelope("Incident created" if mutation.created else "Incident already exists", mutation.incident)
 
@@ -92,13 +108,16 @@ def read(
 @router.post("/incidents/{incident_id}/confirm", response_model=SuccessEnvelope)
 def confirm(
     incident_id: UUID,
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = confirm_incident(db, user=current_user, incident_id=incident_id)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
+    _schedule_ai_assessment(background_tasks, mutation, publisher)
     return _incident_envelope("Incident confirmed" if mutation.changed else "Incident already active", mutation.incident)
 
 

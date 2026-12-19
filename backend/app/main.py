@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from fastapi import FastAPI, Request
@@ -17,6 +18,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.middleware.cors import CORSMiddleware
 
 from .config import Settings, get_settings
+from .dependencies import get_current_user
 from .routes.alerts import router as alerts_router
 from .routes.contacts import router as contacts_router
 from .routes.hospitals import router as hospitals_router
@@ -27,6 +29,49 @@ from .routes.websocket import router as websocket_router
 
 
 logger = logging.getLogger(__name__)
+
+
+def _build_event_publisher():
+    """Build a small app-scoped publisher with incident and role filtering.
+
+    WebSocket handlers can register an already-authorized subscription through
+    the returned ``subscribe`` function. AI events contain only minimized data;
+    this publisher still requires both the subscribed incident and role to
+    match before invoking a subscriber.
+    """
+
+    subscriptions: dict[str, list[tuple[str, Callable[[dict[str, Any]], Awaitable[None]]]]] = {}
+    allowed_roles = {"VICTIM", "RESPONDER", "AMBULANCE_DRIVER", "HOSPITAL_STAFF", "ADMIN"}
+
+    def subscribe(
+        incident_id: str,
+        role: str,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        if role not in allowed_roles:
+            raise ValueError("Unsupported subscriber role")
+        subscriptions.setdefault(str(incident_id), []).append((role, send))
+
+    def unsubscribe(
+        incident_id: str,
+        send: Callable[[dict[str, Any]], Awaitable[None]],
+    ) -> None:
+        key = str(incident_id)
+        subscriptions[key] = [entry for entry in subscriptions.get(key, []) if entry[1] is not send]
+        if not subscriptions[key]:
+            subscriptions.pop(key, None)
+
+    async def publish(event: dict[str, Any]) -> None:
+        incident_id = str(event.get("incident_id", ""))
+        for role, send in tuple(subscriptions.get(incident_id, ())):
+            if role not in allowed_roles:
+                continue
+            try:
+                await send(dict(event))
+            except Exception:
+                logger.warning("Incident event subscriber failed", exc_info=True)
+
+    return publish, subscribe, unsubscribe
 
 
 def _error_payload(message: str, error_code: str, details: Any | None = None) -> dict[str, Any]:
@@ -131,8 +176,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     )
 
     app = FastAPI(title=config.app_name, version="1.0.0")
+    publish_incident_event, subscribe_incident_event, unsubscribe_incident_event = _build_event_publisher()
     app.state.settings = config
     app.state.limiter = limiter
+    app.state.publish_incident_event = publish_incident_event
+    app.state.subscribe_incident_event = subscribe_incident_event
+    app.state.unsubscribe_incident_event = unsubscribe_incident_event
     app.add_middleware(SlowAPIMiddleware)
     app.add_middleware(
         CORSMiddleware,
@@ -188,6 +237,18 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         alerts_router,
     ):
         app.include_router(router, prefix=api_prefix)
+
+    # Dilipan's factory owns the AI routes and worker. Import lazily because
+    # its module imports the canonical database engine at startup.
+    try:
+        from .routes.ai import create_ai_router
+    except (ImportError, RuntimeError) as exc:
+        logger.warning("AI router unavailable during app startup: %s", type(exc).__name__)
+    else:
+        app.include_router(
+            create_ai_router(get_current_user, publish_incident_event),
+            prefix=api_prefix,
+        )
     # The WebSocket contract is intentionally outside the REST /api/v1 prefix.
     app.include_router(websocket_router)
     return app
