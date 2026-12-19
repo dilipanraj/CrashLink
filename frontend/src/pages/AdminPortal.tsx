@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Activity,
@@ -25,7 +25,12 @@ import {
   YAxis,
 } from 'recharts'
 import { useAuth } from '../contexts/AuthContext'
-import { mockDashboardIncidents } from '../services/fixtures/dashboardFixtures'
+import MapView from '../components/MapView'
+import {
+  aggregatedHotspotPoints,
+  mockDashboardIncidents,
+  type DashboardIncident,
+} from '../services/fixtures/dashboardFixtures'
 
 type AdminTab = 'OVERVIEW' | 'RESPONDERS' | 'ANALYTICS' | 'AUDIT'
 type DatasetFilter = 'ALL' | 'SYNTHETIC_DEMO' | 'LIVE_DEMO'
@@ -108,26 +113,93 @@ const AUDIT_LOGS = [
   },
 ]
 
+const ADMIN_GPS_FALLBACK = {
+  latitude: 13.0418,
+  longitude: 80.2341,
+  accuracy: 500,
+  error: null,
+  loading: false,
+  lastUpdated: null,
+  isFallback: true,
+  retry: () => {},
+}
+
+function filterByDateAndDataset(
+  incidents: DashboardIncident[],
+  dataset: DatasetFilter,
+  dateFrom: string,
+  dateTo: string
+) {
+  if (dataset === 'SYNTHETIC_DEMO') return []
+
+  return incidents.filter((inc) => {
+    const day = inc.created_at ? inc.created_at.slice(0, 10) : ''
+    if (dateFrom && day && day < dateFrom) return false
+    if (dateTo && day && day > dateTo) return false
+    return true
+  })
+}
+
 export function AdminPortal() {
   const navigate = useNavigate()
   const { user, logout } = useAuth()
 
   const [activeTab, setActiveTab] = useState<AdminTab>('OVERVIEW')
   const [datasetFilter, setDatasetFilter] = useState<DatasetFilter>('ALL')
+  const [dateFrom, setDateFrom] = useState('')
+  const [dateTo, setDateTo] = useState('')
   const [responders, setResponders] = useState(INITIAL_RESPONDERS)
 
   const displayName = user?.full_name || 'Dilipan Raj'
 
+  const filteredIncidents = useMemo(
+    () =>
+      filterByDateAndDataset(
+        mockDashboardIncidents,
+        datasetFilter,
+        dateFrom,
+        dateTo
+      ),
+    [datasetFilter, dateFrom, dateTo]
+  )
+
   const totalIncidents =
     datasetFilter === 'SYNTHETIC_DEMO'
       ? 142
-      : mockDashboardIncidents.length + 142
-  const activeIncidents = mockDashboardIncidents.filter(
+      : datasetFilter === 'LIVE_DEMO'
+        ? filteredIncidents.length
+        : filteredIncidents.length + 142
+
+  const activeIncidents = filteredIncidents.filter(
     (i) => i.status === 'ACTIVE'
   ).length
-  const resolvedIncidents = mockDashboardIncidents.filter(
+  const resolvedIncidents = filteredIncidents.filter(
     (i) => i.status === 'RESOLVED'
   ).length
+
+  const responseSamples = filteredIncidents
+    .map((i) => i.response_time_minutes)
+    .filter((v): v is number => typeof v === 'number')
+
+  const resolutionSamples = filteredIncidents
+    .map((i) => i.resolution_duration_minutes)
+    .filter((v): v is number => typeof v === 'number')
+
+  const meanResponseTime =
+    responseSamples.length > 0
+      ? (
+          responseSamples.reduce((sum, v) => sum + v, 0) /
+          responseSamples.length
+        ).toFixed(1)
+      : '—'
+
+  const meanResolutionDuration =
+    resolutionSamples.length > 0
+      ? (
+          resolutionSamples.reduce((sum, v) => sum + v, 0) /
+          resolutionSamples.length
+        ).toFixed(1)
+      : '—'
 
   const handleLogout = () => {
     logout()
@@ -221,11 +293,46 @@ export function AdminPortal() {
             <div className="mt-1 text-xl font-extrabold text-blue-400">14</div>
           </div>
         </div>
-        <div className="mx-auto mt-2 max-w-6xl text-[11px] text-slate-400">
-          Dataset Disclosure: <strong>SYNTHETIC_DEMO</strong> (~150 reproducible
-          fictional road accidents) + <strong>LIVE_DEMO</strong> events.
-          Cancelled and unconfirmed possible crashes are excluded from confirmed
-          accident counts.
+
+        {/* DATE + DATASET FILTERS */}
+        <div className="mx-auto mt-3 flex max-w-6xl flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+          <div>
+            Dataset Disclosure: <strong>SYNTHETIC_DEMO</strong> (~150
+            reproducible fictional road accidents) + <strong>LIVE_DEMO</strong>{' '}
+            events. Cancelled and unconfirmed possible crashes excluded.
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <label className="flex items-center gap-1">
+              <span>From:</span>
+              <input
+                type="date"
+                value={dateFrom}
+                onChange={(e) => setDateFrom(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+              />
+            </label>
+            <label className="flex items-center gap-1">
+              <span>To:</span>
+              <input
+                type="date"
+                value={dateTo}
+                onChange={(e) => setDateTo(e.target.value)}
+                className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
+              />
+            </label>
+            <select
+              value={datasetFilter}
+              onChange={(e) =>
+                setDatasetFilter(e.target.value as DatasetFilter)
+              }
+              className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-bold text-white"
+            >
+              <option value="ALL">Dataset: ALL</option>
+              <option value="SYNTHETIC_DEMO">Dataset: SYNTHETIC_DEMO</option>
+              <option value="LIVE_DEMO">Dataset: LIVE_DEMO</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -273,13 +380,14 @@ export function AdminPortal() {
         {activeTab === 'OVERVIEW' && (
           <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-xl">
             <h2 className="text-sm font-bold text-white">
-              Incident Oversight Table
+              Incident Oversight Table ({filteredIncidents.length} shown)
             </h2>
             <div className="mt-3 overflow-x-auto">
               <table className="w-full text-left text-xs">
                 <thead className="border-b border-slate-800 text-slate-400">
                   <tr>
                     <th className="py-2 pr-3">Code</th>
+                    <th className="py-2 pr-3">Date</th>
                     <th className="py-2 pr-3">Location</th>
                     <th className="py-2 pr-3">Severity</th>
                     <th className="py-2 pr-3">Score</th>
@@ -287,10 +395,13 @@ export function AdminPortal() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-800">
-                  {mockDashboardIncidents.map((inc) => (
+                  {filteredIncidents.map((inc) => (
                     <tr key={inc.id}>
                       <td className="py-2 pr-3 font-mono font-bold text-white">
                         {inc.incident_code}
+                      </td>
+                      <td className="py-2 pr-3 text-slate-400">
+                        {inc.created_at ? inc.created_at.slice(0, 10) : 'Demo'}
                       </td>
                       <td className="py-2 pr-3 text-slate-300">
                         {inc.location_name}
@@ -384,92 +495,121 @@ export function AdminPortal() {
 
         {activeTab === 'ANALYTICS' && (
           <div className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900 p-4">
-              <div>
-                <h2 className="text-sm font-bold text-white">
-                  Analytics &amp; Hotspot Intelligence
-                </h2>
-                <p className="text-[11px] text-slate-400">
-                  Sample size: 142 synthetic demo records + live demo incidents.
-                  Aggregated cells only — never raw private coordinates.
-                </p>
-              </div>
-
-              <div className="flex items-center gap-2 text-xs">
-                <label className="text-slate-400">Dataset:</label>
-                <select
-                  value={datasetFilter}
-                  onChange={(e) =>
-                    setDatasetFilter(e.target.value as DatasetFilter)
-                  }
-                  className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1.5 text-xs font-bold text-white"
-                >
-                  <option value="ALL">ALL</option>
-                  <option value="SYNTHETIC_DEMO">SYNTHETIC_DEMO</option>
-                  <option value="LIVE_DEMO">LIVE_DEMO</option>
-                </select>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+            {/* METRICS */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <h3 className="text-xs font-bold uppercase text-slate-300">
-                  Hourly Incident Trend ({datasetFilter})
-                </h3>
-                <div className="mt-3 h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <BarChart data={trendData}>
-                      <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                      <XAxis dataKey="hour" stroke="#94a3b8" fontSize={10} />
-                      <YAxis stroke="#94a3b8" fontSize={10} />
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#0f172a',
-                          borderColor: '#334155',
-                          color: '#f8fafc',
-                          fontSize: '12px',
-                        }}
-                      />
-                      <Bar
-                        dataKey="count"
-                        fill="#3b82f6"
-                        radius={[4, 4, 0, 0]}
-                      />
-                    </BarChart>
-                  </ResponsiveContainer>
+                <div className="text-xs text-slate-400">
+                  Mean Response Time (arrived_at − assigned_at)
+                </div>
+                <div className="mt-1 text-2xl font-extrabold text-blue-400">
+                  {meanResponseTime}{' '}
+                  {meanResponseTime !== '—' && (
+                    <span className="text-xs font-semibold text-slate-400">
+                      min
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Sample size: n = {responseSamples.length} (null when missing)
                 </div>
               </div>
 
               <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <h3 className="text-xs font-bold uppercase text-slate-300">
-                  Urgency Distribution
+                <div className="text-xs text-slate-400">
+                  Mean Resolution Duration (resolved_at − confirmed_at)
+                </div>
+                <div className="mt-1 text-2xl font-extrabold text-emerald-400">
+                  {meanResolutionDuration}{' '}
+                  {meanResolutionDuration !== '—' && (
+                    <span className="text-xs font-semibold text-slate-400">
+                      min
+                    </span>
+                  )}
+                </div>
+                <div className="mt-1 text-[11px] text-slate-500">
+                  Sample size: n = {resolutionSamples.length} (null when missing)
+                </div>
+              </div>
+            </div>
+
+            {/* HEATMAP + CHARTS */}
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-300">
+                  <MapPin className="h-3.5 w-3.5 text-red-400" />
+                  Aggregated Accident Hotspot Heatmap (Privacy-Safe Cells)
                 </h3>
-                <div className="mt-3 h-56 w-full">
-                  <ResponsiveContainer width="100%" height="100%">
-                    <PieChart>
-                      <Pie
-                        data={URGENCY_DIST}
-                        dataKey="value"
-                        nameKey="name"
-                        cx="50%"
-                        cy="50%"
-                        outerRadius={75}
-                        label
-                      >
-                        {URGENCY_DIST.map((entry) => (
-                          <Cell key={entry.name} fill={entry.color} />
-                        ))}
-                      </Pie>
-                      <Tooltip
-                        contentStyle={{
-                          backgroundColor: '#0f172a',
-                          borderColor: '#334155',
-                          color: '#f8fafc',
-                          fontSize: '12px',
-                        }}
-                      />
-                    </PieChart>
-                  </ResponsiveContainer>
+                <div className="mt-3 h-64 w-full overflow-hidden rounded-xl border border-slate-800">
+                  <MapView
+                    incidents={filteredIncidents}
+                    selectedIncidentId={null}
+                    onSelectIncident={() => {}}
+                    userLocation={ADMIN_GPS_FALLBACK}
+                    hotspots={aggregatedHotspotPoints}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-4">
+                <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+                  <h3 className="text-xs font-bold uppercase text-slate-300">
+                    Hourly Incident Trend ({datasetFilter})
+                  </h3>
+                  <div className="mt-3 h-44 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <BarChart data={trendData}>
+                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                        <XAxis dataKey="hour" stroke="#94a3b8" fontSize={10} />
+                        <YAxis stroke="#94a3b8" fontSize={10} />
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#0f172a',
+                            borderColor: '#334155',
+                            color: '#f8fafc',
+                            fontSize: '12px',
+                          }}
+                        />
+                        <Bar
+                          dataKey="count"
+                          fill="#3b82f6"
+                          radius={[4, 4, 0, 0]}
+                        />
+                      </BarChart>
+                    </ResponsiveContainer>
+                  </div>
+                </div>
+
+                <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
+                  <h3 className="text-xs font-bold uppercase text-slate-300">
+                    Urgency Distribution
+                  </h3>
+                  <div className="mt-3 h-44 w-full">
+                    <ResponsiveContainer width="100%" height="100%">
+                      <PieChart>
+                        <Pie
+                          data={URGENCY_DIST}
+                          dataKey="value"
+                          nameKey="name"
+                          cx="50%"
+                          cy="50%"
+                          outerRadius={65}
+                          label
+                        >
+                          {URGENCY_DIST.map((entry) => (
+                            <Cell key={entry.name} fill={entry.color} />
+                          ))}
+                        </Pie>
+                        <Tooltip
+                          contentStyle={{
+                            backgroundColor: '#0f172a',
+                            borderColor: '#334155',
+                            color: '#f8fafc',
+                            fontSize: '12px',
+                          }}
+                        />
+                      </PieChart>
+                    </ResponsiveContainer>
+                  </div>
                 </div>
               </div>
             </div>
@@ -477,7 +617,7 @@ export function AdminPortal() {
             <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
               <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-300">
                 <MapPin className="h-3.5 w-3.5 text-red-400" />
-                Aggregated Accident Hotspot Cells (Privacy-Safe Grid)
+                Aggregated Hotspot Cells Summary
               </h3>
               <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
                 {AGGREGATED_HOTSPOTS.map((cell) => (

@@ -4,6 +4,7 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  FilePlus2,
   Filter,
   HeartPulse,
   LogOut,
@@ -13,11 +14,15 @@ import {
   ShieldCheck,
   SlidersHorizontal,
   Sun,
+  UserCog,
   Users,
   Volume2,
   Zap,
 } from 'lucide-react'
 import MapView from '../components/MapView'
+import ProfileDrawer from '../components/ProfileDrawer'
+import WitnessReportModal from '../components/WitnessReportModal'
+import AiAdvisoryCard from '../components/AiAdvisoryCard'
 import { useGeolocation } from '../hooks/useGeolocation'
 import { useAuth } from '../contexts/AuthContext'
 import {
@@ -58,7 +63,9 @@ export default function VictimPortal() {
   const { user, logout } = useAuth()
   const userLocation = useGeolocation()
 
-  const displayName = user?.full_name || 'Taniya Sharma'
+  const [displayName, setDisplayName] = useState(
+    () => user?.full_name || 'Taniya Sharma'
+  )
   const displayLabel = user?.label || 'Judge / Bystander'
 
   const [incidents, setIncidents] = useState<DashboardIncident[]>(
@@ -72,6 +79,9 @@ export default function VictimPortal() {
   const [language, setLanguage] = useState<Language>('en')
   const [voiceActive, setVoiceActive] = useState(true)
   const [sosActive, setSosActive] = useState(false)
+
+  const [profileOpen, setProfileOpen] = useState(false)
+  const [witnessOpen, setWitnessOpen] = useState(false)
 
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null)
   const idempotencyKeyRef = useRef<string | null>(null)
@@ -120,6 +130,11 @@ export default function VictimPortal() {
           severity_level: 'CRITICAL',
           status: 'ACTIVE',
           time_label: 'Just now',
+          source: 'SIMULATED_CRASH',
+          created_at: new Date().toISOString(),
+          confirmed_at: new Date().toISOString(),
+          response_time_minutes: null,
+          resolution_duration_minutes: null,
           timeline: [
             { time: 'T+0s', label: 'Impact Detected by Sensor (simulated)' },
             { time: 'T+12s', label: 'Automated SMS / Push Dispatched (mock)' },
@@ -138,6 +153,17 @@ export default function VictimPortal() {
           victim_name: loc.displayName,
           blood_group: 'O+',
           emergency_contact: '+91 98765 43210 (Spouse)',
+          ai_advisory: {
+            status: 'FALLBACK',
+            urgency_level: 'HIGH',
+            incident_summary:
+              'Simulated crash confirmed after 15s countdown; fallback deterministic advisory.',
+            suggested_capabilities: [
+              'EMERGENCY_DEPARTMENT',
+              'TRAUMA_CARE',
+            ],
+            uncertainty_notes: 'Demo simulated event only.',
+          },
         }
 
         setIncidents((prev) => [newIncident, ...prev])
@@ -192,6 +218,11 @@ export default function VictimPortal() {
       severity_level: 'CRITICAL',
       status: 'ACTIVE',
       time_label: 'Just now',
+      source: 'MANUAL_SOS',
+      created_at: new Date().toISOString(),
+      confirmed_at: new Date().toISOString(),
+      response_time_minutes: null,
+      resolution_duration_minutes: null,
       timeline: [
         { time: 'T+0s', label: 'Manual SOS Activated Immediately' },
         { time: 'T+12s', label: 'Automated SMS / Push Dispatched (mock)' },
@@ -216,6 +247,12 @@ export default function VictimPortal() {
     setTab('ACTIVE')
   }
 
+  const handleWitnessCreate = (newIncident: DashboardIncident) => {
+    setIncidents((prev) => [newIncident, ...prev])
+    setSelectedId(newIncident.id)
+    setTab('ACTIVE')
+  }
+
   const handleResolve = (id: string) => {
     setIncidents((prev) =>
       prev.map((item) =>
@@ -223,6 +260,8 @@ export default function VictimPortal() {
           ? {
               ...item,
               status: 'RESOLVED' as const,
+              resolved_at: new Date().toISOString(),
+              resolution_duration_minutes: 18,
               timeline: [
                 ...item.timeline,
                 {
@@ -262,6 +301,24 @@ export default function VictimPortal() {
             <span className="rounded-md border border-slate-200 bg-slate-50 px-2.5 py-1 font-medium dark:border-slate-700 dark:bg-slate-800">
               {displayName} ({displayLabel})
             </span>
+
+            <button
+              type="button"
+              onClick={() => setProfileOpen(true)}
+              className="flex items-center gap-1 rounded-md border border-slate-200 bg-white px-2.5 py-1 font-medium hover:bg-slate-100 dark:border-slate-700 dark:bg-slate-800 dark:hover:bg-slate-700"
+            >
+              <UserCog className="h-3.5 w-3.5" />
+              Profile &amp; Contacts
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setWitnessOpen(true)}
+              className="flex items-center gap-1 rounded-md border border-orange-300 bg-orange-50 px-2.5 py-1 font-medium text-orange-800 hover:bg-orange-100 dark:border-orange-800 dark:bg-orange-950/60 dark:text-orange-200"
+            >
+              <FilePlus2 className="h-3.5 w-3.5" />
+              Witness Report
+            </button>
 
             <select
               value={language}
@@ -459,6 +516,9 @@ export default function VictimPortal() {
                   )}
                 </div>
 
+                {/* AI Advisory */}
+                <AiAdvisoryCard incident={selectedIncident} />
+
                 {/* Timeline card */}
                 <section className="rounded-xl border border-slate-200 bg-slate-50 p-3 dark:border-slate-800 dark:bg-slate-800/60">
                   <div className="mb-2 flex items-center gap-1.5 text-xs font-bold text-slate-800 dark:text-slate-100">
@@ -554,6 +614,28 @@ export default function VictimPortal() {
             )}
           </aside>
         </div>
+
+        {/* PROFILE DRAWER */}
+        {profileOpen && (
+          <ProfileDrawer
+            user={user}
+            onClose={() => setProfileOpen(false)}
+            onProfileSaved={(nextName) => setDisplayName(nextName)}
+          />
+        )}
+
+        {/* WITNESS REPORT MODAL */}
+        {witnessOpen && (
+          <WitnessReportModal
+            userLocation={{
+              latitude: userLocation.latitude,
+              longitude: userLocation.longitude,
+            }}
+            victimName={displayName}
+            onClose={() => setWitnessOpen(false)}
+            onCreateIncident={handleWitnessCreate}
+          />
+        )}
 
         {/* SIMULATED CRASH 15s COUNTDOWN MODAL */}
         {countdownSeconds !== null && (
