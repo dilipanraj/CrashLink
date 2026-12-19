@@ -87,10 +87,12 @@ class SeedTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             vault = Path(tmp) / "credentials"
             if os.name == "nt":
-                # Exercise Auth retries independently of the real filesystem guard above.
-                vault = Mock(wraps=vault)
+                # Do not delegate stat() to a nonexistent file. The separate
+                # permission test exercises the real filesystem guard.
+                vault = Mock(spec_set=Path)
+                vault.is_symlink.return_value = False
                 vault.exists.return_value = True
-                vault.stat.return_value.st_mode = 0o600
+                vault.stat.return_value = Mock(st_mode=0o600)
                 vault.read_text.return_value = json.dumps(dict.fromkeys(ACCOUNTS, "fixture"))
             recovered = False
             with self.assertRaises(TimeoutError):

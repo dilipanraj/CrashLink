@@ -259,3 +259,44 @@ No raw provider output, prompt or private contact data is returned.
 The post-commit `AI_ASSESSMENT_COMPLETED` signal includes only `assessment_id`
 and `status` in its data object. Re-fetch the authorized GET on receipt. The
 signal also covers a saved FALLBACK. See [integration notes](AI_INTEGRATION.md).
+
+## Phase 4 demo dispatch integration
+
+The following payload details are proposed for shared registration and frontend binding. Mount `create_ambulance_router(current_user, publish)` from `app.routes.ambulances` once under `/api/v1`. Inject an authenticated profile and an async audience-filtered `publish(event)`. Use shared validation error handling, authentication, rate limits and private response cache controls.
+
+| Method and path | Access and payload |
+| --- | --- |
+| GET /ambulances/me | Driver's own unit, status, online flag, last fix and stale flag |
+| PATCH /ambulances/me/availability | Driver sets status AVAILABLE or OFFLINE only while unassigned. Going offline clears the fix. |
+| PATCH /ambulances/me/location | Online driver supplies latitude, longitude, accuracy in metres and preferably location_updated_at in UTC. Omission uses receipt time for a fresh fix only. Never queue offline fixes without their capture time. |
+| GET /ambulances/nearby | ADMIN provides incident_id. Returns paginated ambulance IDs and estimates without precise pins. |
+| POST /ambulances/dispatch | ADMIN provides incident_id and optionally ambulance_id. Omit the unit for nearest eligible matching. Send an Idempotency-Key UUID per deliberate attempt and reuse it for retries. |
+| GET /dispatches/me | Driver history, newest assignment first. Both list routes take limit and offset. |
+| GET /dispatches/{id} | Assigned driver, ADMIN or linked victim. For non-witness reports without a linked victim, the reporting victim can track. |
+| PATCH /dispatches/{id}/status | Assigned driver supplies the next status. Only ADMIN can request CANCELLED here. |
+
+Dispatch responses include id, incident_id, ambulance_id, status, lifecycle times and assignment-time estimates. Detail adds location_updated_at and stale during active accepted assignments. Render ambulance_location only when supplied. Only driver and admin can receive incident_location. Destination contains demo hospital details once linked. Clear pins on missing fields, closure, access loss or logout. Send permitted foreground fixes every 5–10 seconds. Accuracy is validated but there is no accuracy column on ambulances.
+
+Use GPS_STALE_SECONDS (default 60) and AMBULANCE_SPEED_KMH (default 30). HAVERSINE_ASSUMED_SPEED means straight-line kilometres and approximate minutes at assumed speed, without road or traffic information. Online means any unit status except OFFLINE. Only AVAILABLE with fresh GPS can match. Show AMBULANCE_UNAVAILABLE on 409 and keep SOS active. A retry without a header uses the original incident and unit choice as its key. Use a new UUID for reassignment after decline or cancellation.
+
+### Backend coordination
+
+- After ACTIVE commits, independently call `AmbulanceService(db, incident.reported_by).reserve(incident.id, automatic=True)` in a new transaction. Pass the same stale_seconds and speed settings as the router. Use the trusted persisted reporter. Roll back dispatch errors separately from SOS and Gemini.
+- For shared workflows, lock the incident first. After flushing a staff-authorized ACCEPTED prealert, call `service.attach_destination(dispatch_id, hospital_id)` as the assigned staff or admin before commit. Fahima handles capability matching, resource freshness, rejection and reselection. Admin can replace a destination before transport. With no linked destination, transport requires a single accepted match. Staff confirm PATIENT_ARRIVED for the selected facility before driver completion. Capacity is demonstration data only.
+- Driver progression is REQUESTED → ACCEPTED → EN_ROUTE → ON_SCENE → PATIENT_PICKED_UP → TRANSPORTING → COMPLETED. DECLINED is available only from REQUESTED. After flushing an authorized CANCELLED or RESOLVED incident, call `service.cancel_for_closure(incident_id)` as owner or admin in that transaction. The incident service closes remaining prealerts and invitations. Dispatch completion alone does not close the incident.
+- For each internal transaction use a fresh service and publish its events only after successful commit. Discard on rollback. HTTP routes schedule this automatically. Route AMBULANCE_DISPATCHED, AMBULANCE_ACCEPTED, AMBULANCE_LOCATION_UPDATED and AMBULANCE_STATUS_UPDATED only to currently authorized subscribers. Resolve driver from dispatch_id, recheck role and ownership, and revoke subscriptions on closure. Events carry status and dispatch_id without coordinates. Refetch detail after signals or reconnect and poll during outages.
+
+### Reproducing the PostgreSQL tests
+
+From backend with local PostgreSQL tools installed, use a fresh private directory and a socket-only disposable cluster. The database cases skip without CRASHLINK_TEST_SOCKET. The cluster contains synthetic fixtures only and can be discarded after shutdown.
+
+```sh
+(
+  set -e
+  d=$(mktemp -d /tmp/cldispatch.XXXXXX)
+  initdb --no-locale -E UTF8 -D "$d/pg" -A trust
+  pg_ctl -D "$d/pg" -o "-k $d -h '' -p 55472" -l "$d/log" start
+  trap 'pg_ctl -D "$d/pg" stop -m fast' EXIT
+  DATABASE_URL=postgresql://localhost/offline CRASHLINK_TEST_SOCKET="$d" .venv/bin/python -m pytest -q
+)
+```
