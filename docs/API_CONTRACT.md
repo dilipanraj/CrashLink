@@ -210,3 +210,52 @@ Events: INCIDENT_CREATED, INCIDENT_CONFIRMED, INCIDENT_CANCELLED, INCIDENT_RESOL
 ```
 
 Event data must be independently minimized per audience. Use event as signal to refetch when unsure. Do not send hidden coordinates in event payloads.
+
+## AI advisories
+
+The paths above are approved. The response fields and access defaults below are
+the Phase 3 implementation for integration review.
+
+POST `/api/v1/incidents/{id}/ai-assess` takes no body. A successful trigger
+returns HTTP 200 with a queue acknowledgement. It does not wait for inference.
+
+```json
+{"success":true,"message":"Demo assessment queued","data":{"incident_id":"00000000-0000-4000-8000-000000000001","queued":true}}
+```
+
+GET `/api/v1/incidents/{id}/ai-assessment` returns the latest committed advisory.
+Example with the provider disabled
+
+```json
+{
+  "success": true,
+  "message": "Latest demo advisory",
+  "data": {
+    "id": "00000000-0000-4000-8000-000000000002",
+    "incident_id": "00000000-0000-4000-8000-000000000001",
+    "created_at": "2026-12-19T12:00:00Z",
+    "urgency_level": "UNKNOWN",
+    "incident_summary": "Demo: simulated road accident. Reported people affected: 1.",
+    "suggested_capabilities": [],
+    "uncertainty_notes": "Local fallback (Gemini is not configured). Unverified demo report. No clinical findings are available.",
+    "translated_summary": {
+      "en": "Demo: simulated road accident. Reported people affected: 1.",
+      "ta": "செயல்விளக்கம்: உருவகப்படுத்தப்பட்ட சாலை விபத்து. பாதிக்கப்பட்டதாகக் கூறப்படும் நபர்கள்: 1.",
+      "hi": "प्रदर्शन: काल्पनिक सड़क दुर्घटना। बताए गए प्रभावित लोगों की संख्या: 1।"
+    },
+    "status": "FALLBACK",
+    "model_name": "local-v1"
+  }
+}
+```
+
+Both routes require an active authenticated profile. Access defaults to ADMIN or
+the VICTIM reporter or linked victim of that demo incident. POST additionally
+requires ACTIVE status. Unrelated and inaccessible incidents return 404
+`INCIDENT_UNAVAILABLE`. An accessible incident without an assessment returns
+404 `ASSESSMENT_UNAVAILABLE`. Authentication failures use the shared 401 handler.
+No raw provider output, prompt or private contact data is returned.
+
+The post-commit `AI_ASSESSMENT_COMPLETED` signal includes only `assessment_id`
+and `status` in its data object. Re-fetch the authorized GET on receipt. The
+signal also covers a saved FALLBACK. See [integration notes](AI_INTEGRATION.md).
