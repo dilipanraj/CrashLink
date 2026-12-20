@@ -1,0 +1,12 @@
+.live {
+  min-height: 100dvh;
+  background: #0c213d;
+  color: white;
+}
+.live > .panel {
+  padding: 2rem;
+}
+.live > .panel button {
+  margin: 1rem 1rem 0 0;
+  text-decoration: underline;
+}
