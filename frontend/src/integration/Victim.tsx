@@ -1,3 +1,5 @@
+import { Heading } from '../components/Workspace'
+import { Radio, History as HistoryIcon, HeartPulse } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAccount } from './session'
@@ -19,7 +21,7 @@ function IncidentView({ id }: { id: string }) {
     timeline.data?.findLast((t) => t.metadata?.dispatch_id)?.metadata
       ?.dispatch_id
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="split">
       <section className="panel">
         <Link to="/victim">← Dashboard</Link>
         <h2>
@@ -52,14 +54,16 @@ function IncidentView({ id }: { id: string }) {
       </section>
       <div className="space-y-4">
         <section className="panel">
-          <h2>Rescue timeline</h2>
+          <Heading icon={Radio}>Rescue timeline</Heading>
           <Feedback state={timeline} />
-          {timeline.data?.map((t) => (
-            <div className="item" key={t.id}>
-              <small>{new Date(t.created_at).toLocaleString()}</small>
-              <p>{t.message}</p>
-            </div>
-          ))}
+          <ol className="events">
+            {timeline.data?.map((t) => (
+              <li key={t.id}>
+                <time>{new Date(t.created_at).toLocaleTimeString()}</time>
+                <span>{t.message}</span>
+              </li>
+            ))}
+          </ol>
         </section>
         <Advisory id={id} active={active} />
       </div>
@@ -198,7 +202,9 @@ function Report({ witness }: { witness: boolean }) {
   }
   return (
     <section className="panel">
-      <h2>{witness ? 'Witness report' : 'Emergency assistance'}</h2>
+      <Heading icon={HeartPulse}>
+        {witness ? 'Witness report' : 'Emergency assistance'}
+      </Heading>
       {pending ? (
         countdown ? (
           <Countdown
@@ -224,7 +230,23 @@ function Report({ witness }: { witness: boolean }) {
         )
       ) : (
         <>
-          <p>Demo only · No emergency services will be contacted.</p>
+          {!witness && (
+            <div className="row">
+              <button
+                className="sos"
+                disabled={!fix || expired}
+                onClick={() => begin('MANUAL_SOS')}
+              >
+                SOS
+              </button>
+              <button
+                disabled={!fix || expired}
+                onClick={() => begin('SIMULATED_CRASH')}
+              >
+                Simulate crash · 15s
+              </button>
+            </div>
+          )}
           <button
             disabled={note === 'Locating…'}
             onClick={async () => {
@@ -341,23 +363,7 @@ function Report({ witness }: { witness: boolean }) {
                 Submit witness report
               </button>
             </>
-          ) : (
-            <div className="row">
-              <button
-                className="danger !px-10 !py-6 !text-2xl"
-                disabled={!fix || expired}
-                onClick={() => begin('MANUAL_SOS')}
-              >
-                SOS
-              </button>
-              <button
-                disabled={!fix || expired}
-                onClick={() => begin('SIMULATED_CRASH')}
-              >
-                Simulate crash · 15s
-              </button>
-            </div>
-          )}
+          ) : null}
         </>
       )}
     </section>
@@ -368,7 +374,8 @@ function History() {
   const q = useHistory(offset)
   return (
     <section className="panel">
-      <h2>My incidents</h2>
+      <Heading icon={HistoryIcon}>My incidents</Heading>
+      {q.data?.total === 0 && <p className="muted">No incidents recorded.</p>}
       <Feedback state={q} />
       {q.data?.items.map((i) => (
         <div className="item" key={i.id}>
@@ -400,7 +407,7 @@ export default function Victim() {
   return id ? (
     <IncidentView key={id} id={id} />
   ) : (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className="split">
       <Report key={pathname} witness={pathname === '/report'} />
       <History />
     </div>

@@ -1,4 +1,5 @@
 /// <reference types="google.maps" />
+import { LocateFixed } from 'lucide-react'
 import { useState, useRef, useEffect, useCallback } from 'react'
 import {
   MapContainer,
@@ -69,7 +70,7 @@ function Leaflet({ pins, pick, onSelect }: View) {
     .map((p) => ({ ...p, weight: p.weight! }))
   return (
     <MapContainer
-      className="h-80 rounded-xl"
+      className="geo h-80 rounded-xl"
       center={center}
       zoom={11}
       zoomControl
@@ -223,7 +224,9 @@ function Google({
     }
     return () => clean.forEach((fn) => fn())
   }, [serialized, maps, fail, onSelect])
-  return <div ref={host} className="h-80 rounded-xl" aria-label="Google Maps" />
+  return (
+    <div ref={host} className="geo h-80 rounded-xl" aria-label="Google Maps" />
+  )
 }
 export function FixDetails({ fix }: { fix: Fix }) {
   return (
@@ -285,8 +288,8 @@ export function MapPanel({ pins, pick, location, onSelect }: View) {
       : visible
   const active = maps && !leaflet
   return (
-    <div className="space-y-2">
-      <div className="row flex flex-wrap items-center gap-2 text-sm [&>button]:rounded-lg [&>button]:bg-blue-600 [&>button]:px-3 [&>button]:py-2 [&>button]:text-white [&>select]:rounded-lg [&>select]:bg-slate-800 [&>select]:p-2 [&>select]:text-white">
+    <div className="map-box">
+      <div className="map-tools">
         {maps && (
           <button type="button" onClick={() => setLeaflet(!leaflet)}>
             {leaflet ? 'Google Maps' : 'Leaflet'}
@@ -311,6 +314,7 @@ export function MapPanel({ pins, pick, location, onSelect }: View) {
             disabled={status === 'Locating…'}
             onClick={locate}
           >
+            <LocateFixed aria-hidden />
             Locate Me
           </button>
         )}

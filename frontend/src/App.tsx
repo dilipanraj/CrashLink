@@ -1,12 +1,19 @@
 import { lazy, Suspense, useEffect, useMemo, useState } from 'react'
-import { BrowserRouter, Routes, Route, Navigate, Link } from 'react-router-dom'
+import {
+  BrowserRouter,
+  Routes,
+  Route,
+  Navigate,
+  NavLink,
+  useLocation,
+} from 'react-router-dom'
 import {
   QueryClientProvider,
   QueryClient,
   useQuery,
 } from '@tanstack/react-query'
 import type { Session } from '@supabase/supabase-js'
-import { Shield, LogOut } from 'lucide-react'
+import { Workspace } from './components/Workspace'
 import { auth, authKey, Account, subscribe } from './integration/session'
 import { createApi, type Api } from './services/api/client'
 import { homes, type Role } from './services/api/types'
@@ -27,6 +34,7 @@ function Portals({
   session: Session
   logout: () => void
 }) {
+  const path = useLocation().pathname
   const profile = useQuery({
     queryKey: ['profile'],
     queryFn: api.me,
@@ -54,59 +62,74 @@ function Portals({
     user.role === role ? view : <Navigate replace to={home} />
   return (
     <Account.Provider value={{ user, api }}>
-      <header className="border-b border-slate-800 bg-slate-900">
-        <div className="mx-auto flex max-w-screen-2xl flex-wrap items-center gap-4 px-5 py-3">
-          <Link
-            className="flex items-center gap-2 text-xl font-black"
-            to={home}
-          >
-            <Shield className="text-red-500" />
-            CrashLink
-          </Link>
-          <span className="rounded bg-red-950 px-2 py-1 text-xs text-red-200">
-            DEMO ONLY · No real dispatch
-          </span>
-          <nav className="ml-auto flex flex-wrap items-center gap-3 text-sm">
-            <Link to={home}>Dashboard</Link>
-            {user.role === 'ADMIN' && <Link to="/analytics">Analytics</Link>}
-            {user.role === 'VICTIM' && (
-              <Link to="/report">Report accident</Link>
+      <Workspace
+        role={user.role}
+        name={user.full_name}
+        logout={logout}
+        title={
+          (
+            {
+              '/report': 'Witness report',
+              '/contacts': 'Emergency contacts',
+              '/profile': 'My profile',
+              '/analytics': 'Accident analytics',
+            } as Record<string, string>
+          )[path] ||
+          {
+            VICTIM: 'Emergency dashboard',
+            RESPONDER: 'Response centre',
+            ADMIN: 'Command centre',
+            AMBULANCE_DRIVER: 'Dispatch console',
+            HOSPITAL_STAFF: 'Hospital operations',
+          }[user.role]
+        }
+        actions={
+          <>
+            <NavLink end to={home}>
+              Dashboard
+            </NavLink>
+            {user.role === 'ADMIN' && (
+              <NavLink to="/analytics">Analytics</NavLink>
             )}
-            <Link to="/contacts">Contacts</Link>
-            <Link to="/profile">{user.full_name}</Link>
-            <button onClick={logout}>
-              <LogOut size={15} /> Sign out
-            </button>
-          </nav>
-        </div>
-      </header>
-      <main className="mx-auto max-w-screen-2xl space-y-4 p-4">
-        <Suspense fallback="Loading portal…">
-          <Routes>
-            {['/victim', '/victim/incident/:id', '/report'].map((path) => (
-              <Route
-                key={path}
-                path={path}
-                element={guard('VICTIM', <Victim />)}
-              />
-            ))}
-            {(['RESPONDER', 'AMBULANCE_DRIVER', 'HOSPITAL_STAFF'] as const).map(
-              (role) => (
+            {user.role === 'VICTIM' && (
+              <NavLink to="/report">Report accident</NavLink>
+            )}
+            <NavLink to="/contacts">Contacts</NavLink>
+            <NavLink to="/profile">Profile</NavLink>
+          </>
+        }
+      >
+        <main className="stack">
+          <Suspense fallback="Loading portal…">
+            <Routes>
+              {['/victim', '/victim/incident/:id', '/report'].map((path) => (
+                <Route
+                  key={path}
+                  path={path}
+                  element={guard('VICTIM', <Victim />)}
+                />
+              ))}
+              {(
+                ['RESPONDER', 'AMBULANCE_DRIVER', 'HOSPITAL_STAFF'] as const
+              ).map((role) => (
                 <Route
                   key={role}
                   path={homes[role]}
                   element={guard(role, <Respond />)}
                 />
-              ),
-            )}
-            <Route path="/admin" element={guard('ADMIN', <Admin />)} />
-            <Route path="/analytics" element={guard('ADMIN', <Analytics />)} />
-            <Route path="/contacts" element={<Profile />} />
-            <Route path="/profile" element={<Profile />} />
-            <Route path="*" element={<Navigate replace to={home} />} />
-          </Routes>
-        </Suspense>
-      </main>
+              ))}
+              <Route path="/admin" element={guard('ADMIN', <Admin />)} />
+              <Route
+                path="/analytics"
+                element={guard('ADMIN', <Analytics />)}
+              />
+              <Route path="/contacts" element={<Profile />} />
+              <Route path="/profile" element={<Profile />} />
+              <Route path="*" element={<Navigate replace to={home} />} />
+            </Routes>
+          </Suspense>
+        </main>
+      </Workspace>
     </Account.Provider>
   )
 }

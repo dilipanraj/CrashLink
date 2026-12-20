@@ -1,3 +1,5 @@
+import { Heading } from '../components/Workspace'
+import { Sparkles } from 'lucide-react'
 import { useState, useEffect, useRef } from 'react'
 import { MapPanel, type Pin } from './MapPanel'
 export { MapPanel }
@@ -91,8 +93,8 @@ export function Advisory({ id, active }: { id: string; active: boolean }) {
   const query = useRead(['ai', id], () => api.assessment(id))
   const a = query.data
   return (
-    <section className="panel">
-      <h2>Gemini · advisory only</h2>
+    <section className="panel ai">
+      <Heading icon={Sparkles}>Gemini · advisory only</Heading>
       {query.isPending ? (
         <p>Loading assessment…</p>
       ) : !a || a.incident_id !== id || a.status === 'FAILED' ? (

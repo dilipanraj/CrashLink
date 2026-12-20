@@ -70,7 +70,7 @@ it('preserves incident coordinates and switches Google layers, then recovers fro
   maps.load.mockResolvedValue({ Map, Circle, AdvancedMarkerElement })
   render(<MapPanel pins={pins} />)
   const select = await screen.findByLabelText('Map mode')
-  expect(maps.mode).toHaveBeenCalledWith('roadmap')
+  await waitFor(() => expect(maps.mode).toHaveBeenCalledWith('roadmap'))
   expect(maps.center).toHaveBeenCalledWith({
     lat: coords.latitude,
     lng: coords.longitude,

@@ -1,3 +1,5 @@
+import { Badge, Heading } from '../components/Workspace'
+import { Radio, Ambulance, ShieldCheck, Inbox, Building2 } from 'lucide-react'
 import { useState } from 'react'
 import { useAccount } from './session'
 import { useRead, useAction, useStale } from './hooks'
@@ -27,12 +29,12 @@ function Driver() {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="panel">
-        <h2>Ambulance console</h2>
+        <Heading icon={Ambulance}>My ambulance</Heading>
         <Feedback state={q} />
         {u && (
           <>
             <h3>
-              {u.vehicle_number} · {u.status}
+              {u.vehicle_number} <Badge value={u.status} />
             </h3>
             {['AVAILABLE', 'OFFLINE'].includes(u.status) && (
               <Action
@@ -63,8 +65,11 @@ function Driver() {
         )}
       </section>
       <section className="panel">
-        <h2>My dispatches</h2>
+        <Heading icon={Radio}>My dispatches</Heading>
         <Feedback state={dispatches} />
+        {dispatches.data?.length === 0 && (
+          <p className="muted">No dispatches yet.</p>
+        )}
         <Feedback state={job} />
         {dispatches.data?.map((d) => (
           <div className="item" key={d.id}>
@@ -112,7 +117,7 @@ function Invite({ item: i }: { item: Invitation }) {
   return (
     <div className="item">
       <h3>
-        {i.assigned_role} · {i.status}
+        {i.assigned_role} <Badge value={i.status} />
       </h3>
       {i.status === 'INVITED' ? (
         <>
@@ -167,33 +172,40 @@ function Responder() {
   const invites = useRead(['invites'], api.invitations)
   const r = q.data
   return (
-    <section className="panel">
-      <h2>Responder dashboard</h2>
-      <Feedback state={q} />
-      {r && (
-        <>
-          <p>{r.verification_status} · Demo verification only</p>
-          <Action
-            disabled={r.verification_status !== 'DEMO_VERIFIED'}
-            run={() => api.available(!r.is_available)}
-          >
-            {r.is_available ? 'Go offline' : 'Go available'}
-          </Action>
-          {r.is_available && (
-            <Share
-              send={({ latitude, longitude, accuracy }) =>
-                api.position('responders', { latitude, longitude, accuracy })
-              }
-            />
-          )}
-        </>
-      )}
-      <h2>Invitations</h2>
-      <Feedback state={invites} />
-      {invites.data?.map((i) => (
-        <Invite key={i.id} item={i} />
-      ))}
-    </section>
+    <div className="split">
+      <section className="panel">
+        <Heading icon={ShieldCheck}>Availability</Heading>
+        <Feedback state={q} />
+        {r && (
+          <>
+            <p>{r.verification_status} · Demo verification only</p>
+            <Action
+              disabled={r.verification_status !== 'DEMO_VERIFIED'}
+              run={() => api.available(!r.is_available)}
+            >
+              {r.is_available ? 'Go offline' : 'Go available'}
+            </Action>
+            {r.is_available && (
+              <Share
+                send={({ latitude, longitude, accuracy }) =>
+                  api.position('responders', { latitude, longitude, accuracy })
+                }
+              />
+            )}
+          </>
+        )}
+      </section>
+      <section className="panel">
+        <Heading icon={Inbox}>Invitations</Heading>
+        <Feedback state={invites} />
+        {invites.data?.length === 0 && (
+          <p className="muted">No invitations yet.</p>
+        )}
+        {invites.data?.map((i) => (
+          <Invite key={i.id} item={i} />
+        ))}
+      </section>
+    </div>
   )
 }
 function Capacity({ v }: { v: Availability }) {
@@ -257,7 +269,7 @@ function Hospital() {
   return (
     <div className="grid gap-4 lg:grid-cols-2">
       <section className="panel">
-        <h2>{q.data?.name} · Demo capacity</h2>
+        <Heading icon={Building2}>{q.data?.name} · Demo capacity</Heading>
         <Feedback state={q} />
         {v && (
           <>
@@ -272,11 +284,12 @@ function Hospital() {
         )}
       </section>
       <section className="panel">
-        <h2>Hospital prealerts</h2>
+        <Heading icon={Radio}>Hospital prealerts</Heading>
         <Feedback state={list} />
+        {list.data?.length === 0 && <p className="muted">No prealerts yet.</p>}
         {list.data?.map((a) => (
           <div key={a.id} className="item">
-            <h3>{a.status}</h3>
+            <Badge value={a.status} />
             <p>{a.emergency_summary}</p>
             {a.status === 'PENDING' && (
               <div className="row">

@@ -1,3 +1,4 @@
+import { Workspace, Heading, Badge } from '../components/Workspace'
 import { useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
@@ -5,10 +6,9 @@ import {
   BarChart3,
   CheckCircle2,
   FileText,
-  LogOut,
+  Ambulance,
   MapPin,
-  Shield,
-  ShieldAlert,
+  Radio,
   Users,
   XCircle,
 } from 'lucide-react'
@@ -19,13 +19,14 @@ import {
   Cell,
   Pie,
   PieChart,
+  Legend,
   ResponsiveContainer,
   Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
 import { useAuth } from '../contexts/AuthContext'
-import {MapPanel} from '../integration/MapPanel'
+import { MapPanel } from '../integration/MapPanel'
 import {
   aggregatedHotspotPoints,
   mockDashboardIncidents,
@@ -117,7 +118,7 @@ function filterByDateAndDataset(
   incidents: DashboardIncident[],
   dataset: DatasetFilter,
   dateFrom: string,
-  dateTo: string
+  dateTo: string,
 ) {
   if (dataset === 'SYNTHETIC_DEMO') return []
 
@@ -147,23 +148,20 @@ export function AdminPortal() {
         mockDashboardIncidents,
         datasetFilter,
         dateFrom,
-        dateTo
+        dateTo,
       ),
-    [datasetFilter, dateFrom, dateTo]
+    [datasetFilter, dateFrom, dateTo],
   )
 
+  const syntheticCount = URGENCY_DIST.reduce((sum, item) => sum + item.value, 0)
   const totalIncidents =
-    datasetFilter === 'SYNTHETIC_DEMO'
-      ? 142
-      : datasetFilter === 'LIVE_DEMO'
-        ? filteredIncidents.length
-        : filteredIncidents.length + 142
-
+    filteredIncidents.length +
+    (datasetFilter === 'LIVE_DEMO' ? 0 : syntheticCount)
   const activeIncidents = filteredIncidents.filter(
-    (i) => i.status === 'ACTIVE'
+    (i) => i.status === 'ACTIVE',
   ).length
   const resolvedIncidents = filteredIncidents.filter(
-    (i) => i.status === 'RESOLVED'
+    (i) => i.status === 'RESOLVED',
   ).length
 
   const responseSamples = filteredIncidents
@@ -204,8 +202,8 @@ export function AdminPortal() {
               status:
                 r.status === 'DEMO_VERIFIED' ? 'REJECTED' : 'DEMO_VERIFIED',
             }
-          : r
-      )
+          : r,
+      ),
     )
   }
 
@@ -220,450 +218,275 @@ export function AdminPortal() {
   }))
 
   return (
-    <div className="flex min-h-screen w-full flex-col bg-slate-950 text-slate-100">
-      {/* HEADER */}
-      <header className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 bg-slate-900 px-4 py-2.5">
-        <div className="flex items-center gap-2">
-          <ShieldAlert className="h-5 w-5 text-red-500" />
-          <span className="text-base font-extrabold tracking-tight">
-            CrashLink Admin Command Centre
-          </span>
-          <span className="rounded bg-red-950 px-2 py-0.5 text-[10px] font-bold text-red-300 ring-1 ring-red-800">
-            DEMO / TEST ONLY
-          </span>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2 text-xs">
-          <span className="rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 font-medium">
-            {displayName} ({user?.label || 'Command Centre'})
-          </span>
-          <button
-            type="button"
-            onClick={handleLogout}
-            className="flex items-center gap-1 rounded-md border border-slate-700 bg-slate-800 px-2.5 py-1 font-medium hover:bg-slate-700"
+    <Workspace
+      preview
+      role="ADMIN"
+      name={displayName}
+      title="Command centre"
+      logout={handleLogout}
+      actions={
+        <>
+          <label>
+            From
+            <input
+              type="date"
+              value={dateFrom}
+              onChange={(e) => setDateFrom(e.target.value)}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="date"
+              value={dateTo}
+              onChange={(e) => setDateTo(e.target.value)}
+            />
+          </label>
+          <select
+            aria-label="Dataset"
+            value={datasetFilter}
+            onChange={(e) => setDatasetFilter(e.target.value as DatasetFilter)}
           >
-            <LogOut className="h-3.5 w-3.5" />
-            Logout
-          </button>
-        </div>
-      </header>
-
-      {/* KPI STRIP */}
-      <section className="border-b border-slate-800 bg-slate-900/60 px-4 py-3">
-        <div className="mx-auto grid max-w-6xl grid-cols-2 gap-3 sm:grid-cols-5">
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[11px] text-slate-400">Total Incidents</div>
-            <div className="mt-1 text-xl font-extrabold text-white">
-              {totalIncidents}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[11px] text-slate-400">Active Incidents</div>
-            <div className="mt-1 text-xl font-extrabold text-red-400">
-              {activeIncidents}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[11px] text-slate-400">Resolved Incidents</div>
-            <div className="mt-1 text-xl font-extrabold text-emerald-400">
-              {resolvedIncidents}
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[11px] text-slate-400">
-              Available Ambulances
-            </div>
-            <div className="mt-1 text-xl font-extrabold text-orange-400">
-              8
-            </div>
-          </div>
-          <div className="rounded-xl border border-slate-800 bg-slate-900 p-3">
-            <div className="text-[11px] text-slate-400">Online Responders</div>
-            <div className="mt-1 text-xl font-extrabold text-blue-400">14</div>
-          </div>
-        </div>
-
-        {/* DATE + DATASET FILTERS */}
-        <div className="mx-auto mt-3 flex max-w-6xl flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-          <div>
-            Dataset Disclosure: <strong>SYNTHETIC_DEMO</strong> (~150
-            reproducible fictional road accidents) + <strong>LIVE_DEMO</strong>{' '}
-            events. Cancelled and unconfirmed possible crashes excluded.
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label className="flex items-center gap-1">
-              <span>From:</span>
-              <input
-                type="date"
-                value={dateFrom}
-                onChange={(e) => setDateFrom(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
-              />
-            </label>
-            <label className="flex items-center gap-1">
-              <span>To:</span>
-              <input
-                type="date"
-                value={dateTo}
-                onChange={(e) => setDateTo(e.target.value)}
-                className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs text-white"
-              />
-            </label>
-            <select
-              value={datasetFilter}
-              onChange={(e) =>
-                setDatasetFilter(e.target.value as DatasetFilter)
-              }
-              className="rounded border border-slate-700 bg-slate-800 px-2 py-1 text-xs font-bold text-white"
-            >
-              <option value="ALL">Dataset: ALL</option>
-              <option value="SYNTHETIC_DEMO">Dataset: SYNTHETIC_DEMO</option>
-              <option value="LIVE_DEMO">Dataset: LIVE_DEMO</option>
-            </select>
-          </div>
-        </div>
-      </section>
-
-      {/* TABS */}
-      <div className="border-b border-slate-800 bg-slate-900 px-4">
-        <div className="mx-auto flex max-w-6xl gap-2 overflow-x-auto py-2 text-xs">
+            <option value="ALL">All demo data</option>
+            <option value="SYNTHETIC_DEMO">Synthetic history</option>
+            <option value="LIVE_DEMO">Live demo</option>
+          </select>
+        </>
+      }
+    >
+      <main className="stack">
+        <div className="stats metrics">
           {(
             [
-              { id: 'OVERVIEW', label: 'Incident Oversight', icon: Activity },
-              {
-                id: 'RESPONDERS',
-                label: 'Responder Verification',
-                icon: Users,
-              },
-              {
-                id: 'ANALYTICS',
-                label: 'Analytics & Hotspots',
-                icon: BarChart3,
-              },
-              { id: 'AUDIT', label: 'Audit Logs', icon: FileText },
+              [Activity, 'Total incidents', totalIncidents],
+              [Radio, 'Active incidents', activeIncidents],
+              [CheckCircle2, 'Resolved', resolvedIncidents],
+              [Ambulance, 'Available units', 8],
+              [Users, 'Online responders', 14],
             ] as const
-          ).map((t) => {
-            const Icon = t.icon
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setActiveTab(t.id)}
-                className={`flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-bold transition ${
-                  activeTab === t.id
-                    ? 'bg-blue-600 text-white'
-                    : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
-              </button>
-            )
-          })}
+          ).map(([Icon, label, value]) => (
+            <div key={label}>
+              <Icon />
+              {label}
+              <strong>{value}</strong>
+            </div>
+          ))}
         </div>
-      </div>
-
-      {/* MAIN CONTENT */}
-      <main className="mx-auto w-full max-w-6xl flex-1 p-4">
+        <p className="muted">
+          Preview totals include sample data. Date filters apply to incident
+          rows only. Charts and capacity are illustrative.
+        </p>
+        <div className="admin-nav">
+          {(
+            [
+              [Activity, 'OVERVIEW', 'Overview'],
+              [Users, 'RESPONDERS', 'Responders'],
+              [BarChart3, 'ANALYTICS', 'Analytics & Hotspots'],
+              [FileText, 'AUDIT', 'Audit log'],
+            ] as const
+          ).map(([Icon, key, name]) => (
+            <button
+              key={key}
+              aria-pressed={activeTab === key}
+              onClick={() => setActiveTab(key)}
+            >
+              <Icon />
+              {name}
+            </button>
+          ))}
+        </div>
         {activeTab === 'OVERVIEW' && (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-xl">
-            <h2 className="text-sm font-bold text-white">
-              Incident Oversight Table ({filteredIncidents.length} shown)
-            </h2>
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-800 text-slate-400">
-                  <tr>
-                    <th className="py-2 pr-3">Code</th>
-                    <th className="py-2 pr-3">Date</th>
-                    <th className="py-2 pr-3">Location</th>
-                    <th className="py-2 pr-3">Severity</th>
-                    <th className="py-2 pr-3">Score</th>
-                    <th className="py-2 pr-3">Status</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {filteredIncidents.map((inc) => (
-                    <tr key={inc.id}>
-                      <td className="py-2 pr-3 font-mono font-bold text-white">
-                        {inc.incident_code}
-                      </td>
-                      <td className="py-2 pr-3 text-slate-400">
-                        {inc.created_at ? inc.created_at.slice(0, 10) : 'Demo'}
-                      </td>
-                      <td className="py-2 pr-3 text-slate-300">
-                        {inc.location_name}
-                      </td>
-                      <td className="py-2 pr-3">
-                        <span
-                          className={`rounded px-1.5 py-0.5 text-[10px] font-bold text-white ${
-                            inc.severity_level === 'CRITICAL'
-                              ? 'bg-red-600'
-                              : 'bg-orange-500'
-                          }`}
-                        >
-                          {inc.severity_level}
-                        </span>
-                      </td>
-                      <td className="py-2 pr-3 font-semibold text-slate-200">
-                        {inc.severity_score}/100
-                      </td>
-                      <td className="py-2 pr-3">
-                        <span
-                          className={`font-bold ${
-                            inc.status === 'RESOLVED'
-                              ? 'text-emerald-400'
-                              : 'text-amber-400'
-                          }`}
-                        >
-                          {inc.status}
-                        </span>
-                      </td>
-                    </tr>
+          <section className="card">
+            <div className="between">
+              <Heading icon={Activity}>Incident overview</Heading>
+              <small>{filteredIncidents.length} records</small>
+            </div>
+            <table className="records">
+              <thead>
+                <tr>
+                  {[
+                    'Incident',
+                    'Date',
+                    'Location',
+                    'Severity',
+                    'Score',
+                    'Status',
+                  ].map((c) => (
+                    <th key={c}>{c}</th>
                   ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+                </tr>
+              </thead>
+              <tbody>
+                {filteredIncidents.map((i) => (
+                  <tr key={i.id}>
+                    <td data-title="Incident">
+                      <strong>{i.incident_code}</strong>
+                    </td>
+                    <td data-title="Date">
+                      {i.created_at?.slice(0, 10) || 'Demo'}
+                    </td>
+                    <td data-title="Location">{i.location_name}</td>
+                    <td data-title="Severity">
+                      <Badge value={i.severity_level} />
+                    </td>
+                    <td data-title="Score">{i.severity_score}/100</td>
+                    <td data-title="Status">
+                      <Badge value={i.status} />
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            {!filteredIncidents.length && (
+              <p>
+                No individual records for this selection. Synthetic history is
+                aggregated.
+              </p>
+            )}
+          </section>
         )}
-
         {activeTab === 'RESPONDERS' && (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-xl">
-            <h2 className="text-sm font-bold text-white">
-              Responder Verification (Demo Only)
-            </h2>
-            <p className="mt-1 text-xs text-slate-400">
-              Demo verification is not actual certification.
+          <section className="card">
+            <Heading icon={Users}>Responder verification</Heading>
+            <p className="muted">
+              Demo verification does not certify training.
             </p>
-            <div className="mt-4 space-y-2">
-              {responders.map((r) => (
-                <div
-                  key={r.id}
-                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
-                >
-                  <div>
-                    <div className="font-bold text-white">{r.name}</div>
-                    <div className="text-slate-400">Skills: {r.skills}</div>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span
-                      className={`rounded px-2 py-0.5 text-[10px] font-bold ${
-                        r.status === 'DEMO_VERIFIED'
-                          ? 'bg-emerald-950 text-emerald-300 ring-1 ring-emerald-700'
-                          : r.status === 'REJECTED'
-                            ? 'bg-red-950 text-red-300 ring-1 ring-red-700'
-                            : 'bg-amber-950 text-amber-300 ring-1 ring-amber-700'
-                      }`}
-                    >
-                      {r.status}
-                    </span>
-                    <button
-                      type="button"
-                      onClick={() => toggleResponderVerify(r.id)}
-                      className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-3 py-1 font-bold text-white hover:bg-slate-700"
-                    >
-                      {r.status === 'DEMO_VERIFIED' ? (
-                        <>
-                          <XCircle className="h-3.5 w-3.5 text-red-400" />
-                          Reject
-                        </>
-                      ) : (
-                        <>
-                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-400" />
-                          Demo Verify
-                        </>
-                      )}
-                    </button>
-                  </div>
+            {responders.map((r) => (
+              <div className="between inset" key={r.id}>
+                <div>
+                  <h3>{r.name}</h3>
+                  <small>{r.skills}</small>
                 </div>
-              ))}
-            </div>
-          </div>
+                <div className="row">
+                  <Badge value={r.status} />
+                  <button onClick={() => toggleResponderVerify(r.id)}>
+                    {r.status === 'DEMO_VERIFIED' ? (
+                      <>
+                        <XCircle />
+                        Reject
+                      </>
+                    ) : (
+                      <>
+                        <CheckCircle2 />
+                        Verify in demo
+                      </>
+                    )}
+                  </button>
+                </div>
+              </div>
+            ))}
+          </section>
         )}
-
+        {activeTab === 'AUDIT' && (
+          <section className="card">
+            <Heading icon={FileText}>Audit log</Heading>
+            <table className="records">
+              <thead>
+                <tr>
+                  <th>Action</th>
+                  <th>Entity</th>
+                  <th>Actor</th>
+                  <th>Time</th>
+                </tr>
+              </thead>
+              <tbody>
+                {AUDIT_LOGS.map((l) => (
+                  <tr key={l.id}>
+                    <td data-title="Action">{l.action.replaceAll('_', ' ')}</td>
+                    <td data-title="Entity">{l.entity}</td>
+                    <td data-title="Actor">{l.actor}</td>
+                    <td data-title="Time">{l.time}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </section>
+        )}
         {activeTab === 'ANALYTICS' && (
-          <div className="space-y-4">
-            {/* METRICS */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <div className="text-xs text-slate-400">
-                  Mean Response Time (arrived_at − assigned_at)
-                </div>
-                <div className="mt-1 text-2xl font-extrabold text-blue-400">
-                  {meanResponseTime}{' '}
-                  {meanResponseTime !== '—' && (
-                    <span className="text-xs font-semibold text-slate-400">
-                      min
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 text-[11px] text-slate-500">
-                  Sample size: n = {responseSamples.length} (null when missing)
-                </div>
+          <>
+            <div className="stats pair">
+              <div>
+                Mean response · n = {responseSamples.length}
+                <strong>{meanResponseTime} min</strong>
               </div>
-
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <div className="text-xs text-slate-400">
-                  Mean Resolution Duration (resolved_at − confirmed_at)
-                </div>
-                <div className="mt-1 text-2xl font-extrabold text-emerald-400">
-                  {meanResolutionDuration}{' '}
-                  {meanResolutionDuration !== '—' && (
-                    <span className="text-xs font-semibold text-slate-400">
-                      min
-                    </span>
-                  )}
-                </div>
-                <div className="mt-1 text-[11px] text-slate-500">
-                  Sample size: n = {resolutionSamples.length} (null when missing)
-                </div>
+              <div>
+                Mean resolution · n = {resolutionSamples.length}
+                <strong>{meanResolutionDuration} min</strong>
               </div>
             </div>
-
-            {/* HEATMAP + CHARTS */}
-            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
-              <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-300">
-                  <MapPin className="h-3.5 w-3.5 text-red-400" />
-                  Aggregated Accident Hotspot Heatmap (Privacy-Safe Cells)
-                </h3>
-                <div className="mt-3 w-full">
-                  <MapPanel pins={aggregatedHotspotPoints.map(p=>({...p,label:p.weight+' demo incidents'}))}/>
-                </div>
-              </div>
-
-              <div className="space-y-4">
-                <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                  <h3 className="text-xs font-bold uppercase text-slate-300">
-                    Hourly Incident Trend ({datasetFilter})
-                  </h3>
-                  <div className="mt-3 h-44 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <BarChart data={trendData}>
-                        <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
-                        <XAxis dataKey="hour" stroke="#94a3b8" fontSize={10} />
-                        <YAxis stroke="#94a3b8" fontSize={10} />
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#0f172a',
-                            borderColor: '#334155',
-                            color: '#f8fafc',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <Bar
-                          dataKey="count"
-                          fill="#3b82f6"
-                          radius={[4, 4, 0, 0]}
-                        />
-                      </BarChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-
-                <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-                  <h3 className="text-xs font-bold uppercase text-slate-300">
-                    Urgency Distribution
-                  </h3>
-                  <div className="mt-3 h-44 w-full">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <PieChart>
-                        <Pie
-                          data={URGENCY_DIST}
-                          dataKey="value"
-                          nameKey="name"
-                          cx="50%"
-                          cy="50%"
-                          outerRadius={65}
-                          label
-                        >
-                          {URGENCY_DIST.map((entry) => (
-                            <Cell key={entry.name} fill={entry.color} />
-                          ))}
-                        </Pie>
-                        <Tooltip
-                          contentStyle={{
-                            backgroundColor: '#0f172a',
-                            borderColor: '#334155',
-                            color: '#f8fafc',
-                            fontSize: '12px',
-                          }}
-                        />
-                      </PieChart>
-                    </ResponsiveContainer>
-                  </div>
-                </div>
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4">
-              <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase text-slate-300">
-                <MapPin className="h-3.5 w-3.5 text-red-400" />
-                Aggregated Hotspot Cells Summary
-              </h3>
-              <div className="mt-3 grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            <div className="split">
+              <section className="card">
+                <Heading icon={MapPin}>Incident hotspots</Heading>
+                <MapPanel
+                  pins={aggregatedHotspotPoints.map((p) => ({
+                    ...p,
+                    label: p.weight + ' demo incidents',
+                  }))}
+                />
+                <p className="muted">
+                  Aggregated demo frequency, not a prediction of future risk.
+                </p>
                 {AGGREGATED_HOTSPOTS.map((cell) => (
-                  <div
-                    key={cell.cell}
-                    className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs"
-                  >
-                    <div className="font-bold text-white">{cell.cell}</div>
-                    <div className="mt-1 text-slate-400">
-                      Incidents:{' '}
-                      <strong className="text-slate-200">
-                        {cell.incidents}
-                      </strong>{' '}
-                      | Avg Score:{' '}
-                      <strong className="text-orange-400">
-                        {cell.avgScore}
-                      </strong>
-                    </div>
+                  <div className="between" key={cell.cell}>
+                    <strong>{cell.cell}</strong>
+                    <small>
+                      {cell.incidents} incidents · Mean score {cell.avgScore}
+                    </small>
                   </div>
                 ))}
+              </section>
+              <div className="stack">
+                <section className="card">
+                  <Heading icon={BarChart3}>Hourly incidents</Heading>
+                  <ResponsiveContainer width="100%" height={265}>
+                    <BarChart data={trendData} margin={{ left: -18, right: 8 }}>
+                      <CartesianGrid vertical={false} stroke="var(--line)" />
+                      <XAxis
+                        dataKey="hour"
+                        fontSize={11}
+                        stroke="var(--muted)"
+                      />
+                      <YAxis fontSize={12} stroke="var(--muted)" />
+                      <Tooltip
+                        contentStyle={{
+                          background: 'var(--surface)',
+                          color: 'var(--ink)',
+                        }}
+                      />
+                      <Bar
+                        dataKey="count"
+                        fill="#3276cf"
+                        radius={[5, 5, 0, 0]}
+                      />
+                    </BarChart>
+                  </ResponsiveContainer>
+                </section>
+                <section className="card">
+                  <h2>Urgency distribution</h2>
+                  <ResponsiveContainer width="100%" height={265}>
+                    <PieChart>
+                      <Pie
+                        data={URGENCY_DIST}
+                        dataKey="value"
+                        nameKey="name"
+                        outerRadius={94}
+                        innerRadius={60}
+                      >
+                        {URGENCY_DIST.map((e) => (
+                          <Cell key={e.name} fill={e.color} />
+                        ))}
+                      </Pie>
+                      <Legend wrapperStyle={{ fontSize: 12 }} />
+                      <Tooltip />
+                    </PieChart>
+                  </ResponsiveContainer>
+                </section>
               </div>
             </div>
-          </div>
-        )}
-
-        {activeTab === 'AUDIT' && (
-          <div className="rounded-2xl border border-slate-800 bg-slate-900 p-4 shadow-xl">
-            <h2 className="flex items-center gap-1.5 text-sm font-bold text-white">
-              <Shield className="h-4 w-4 text-slate-400" />
-              Append-Only Audit Logs (Demo)
-            </h2>
-            <p className="mt-1 text-[11px] text-slate-400">
-              No tokens, passwords, or unnecessary medical data are recorded.
-            </p>
-            <div className="mt-3 overflow-x-auto">
-              <table className="w-full text-left text-xs">
-                <thead className="border-b border-slate-800 text-slate-400">
-                  <tr>
-                    <th className="py-2 pr-3">Action</th>
-                    <th className="py-2 pr-3">Entity</th>
-                    <th className="py-2 pr-3">Actor</th>
-                    <th className="py-2 pr-3">Time</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-800">
-                  {AUDIT_LOGS.map((log) => (
-                    <tr key={log.id}>
-                      <td className="py-2 pr-3 font-mono font-bold text-blue-300">
-                        {log.action}
-                      </td>
-                      <td className="py-2 pr-3 text-slate-200">{log.entity}</td>
-                      <td className="py-2 pr-3 text-slate-300">{log.actor}</td>
-                      <td className="py-2 pr-3 text-slate-400">{log.time}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
-          </div>
+          </>
         )}
       </main>
-    </div>
+    </Workspace>
   )
 }
-
 export default AdminPortal

@@ -11,13 +11,6 @@ const entry = preview
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Suspense fallback="Loading CrashLink…">
-      {preview && (
-        <div className="bg-amber-200 p-2 text-center">
-          Offline UI preview · simulated accounts and data only
-        </div>
-      )}
-      {createElement(entry)}
-    </Suspense>
+    <Suspense fallback="Loading CrashLink…">{createElement(entry)}</Suspense>
   </StrictMode>,
 )

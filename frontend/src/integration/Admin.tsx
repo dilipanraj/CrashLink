@@ -1,3 +1,4 @@
+import { Badge } from '../components/Workspace'
 import { useRef, useState } from 'react'
 import { useAccount } from './session'
 import { useRead, useAction, useHistory } from './hooks'
@@ -100,7 +101,7 @@ export default function Admin() {
   )
   const item = active.find((i) => i.id === id) || active[0]
   return (
-    <div className="grid gap-4 lg:grid-cols-2">
+    <div className={item ? 'split' : 'stack'}>
       <section className="panel">
         <h2>Command centre · {active.length} active on this page</h2>
         <Feedback state={history} />
@@ -112,7 +113,7 @@ export default function Admin() {
             <button disabled={!active.includes(i)} onClick={() => select(i.id)}>
               {i.incident_code}
             </button>
-            {i.status} {i.is_synthetic ? '· Synthetic' : ''}
+            <Badge value={i.status} /> {i.is_synthetic ? '· Synthetic' : ''}
           </div>
         ))}
         <div className="row">

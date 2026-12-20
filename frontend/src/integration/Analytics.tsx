@@ -36,16 +36,21 @@ function Chart({
       {rows.length ? (
         <ResponsiveContainer width="100%" height={255}>
           <BarChart data={rows} margin={{ bottom: 40, right: 18 }}>
-            <CartesianGrid vertical={false} stroke="#334155" />
+            <CartesianGrid vertical={false} stroke="var(--line)" />
             <XAxis
               dataKey={field}
-              stroke="#cbd5e1"
+              stroke="var(--muted)"
               angle={-25}
               textAnchor="end"
               fontSize={11}
             />
-            <YAxis allowDecimals={false} stroke="#94a3b8" width={36} />
-            <Tooltip contentStyle={{ background: '#0f172a' }} />
+            <YAxis allowDecimals={false} stroke="var(--muted)" width={36} />
+            <Tooltip
+              contentStyle={{
+                background: 'var(--surface)',
+                color: 'var(--ink)',
+              }}
+            />
             <Bar dataKey="count" fill="#60a5fa" radius={[5, 5, 0, 0]} />
           </BarChart>
         </ResponsiveContainer>
@@ -90,11 +95,11 @@ function Results({ filters }: { filters: Filters }) {
   const { points } = hotspots
   return (
     <>
-      <p className="text-amber-300">
+      <p className="notice">
         {summary.disclosure} · {summary.timezone} · Historical frequency only,
         no risk prediction
       </p>
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+      <div className="stats metrics">
         {Object.entries({
           Incidents: summary.total,
           Active: summary.active,
@@ -185,7 +190,7 @@ export default function Analytics() {
           apply(values)
         }}
       >
-        <h2>Accident analytics</h2>
+        <h2>Filter reports</h2>
         <div className="row">
           {Object.entries(options).map(([key, values]) => (
             <label key={key}>
