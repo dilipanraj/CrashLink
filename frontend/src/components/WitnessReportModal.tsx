@@ -3,7 +3,7 @@ import { AlertTriangle, MapPin, Send, X } from 'lucide-react'
 import type { DashboardIncident } from '../services/fixtures/dashboardFixtures'
 
 interface WitnessReportModalProps {
-  userLocation: { latitude: number; longitude: number }
+  userLocation?: { latitude: number; longitude: number }
   victimName: string
   onClose: () => void
   onCreateIncident: (incident: DashboardIncident) => void
@@ -19,22 +19,22 @@ export function WitnessReportModal({
     'ROAD_ACCIDENT' | 'MEDICAL_EMERGENCY' | 'OTHER_EMERGENCY'
   >('ROAD_ACCIDENT')
   const [locationName, setLocationName] = useState(
-    'Reported Witness Location, Chennai'
+    'Reported witness location'
   )
   const [landmark, setLandmark] = useState('')
   const [latitude, setLatitude] = useState(() =>
-    userLocation.latitude.toFixed(5)
+    userLocation?.latitude.toFixed(5)??''
   )
   const [longitude, setLongitude] = useState(() =>
-    userLocation.longitude.toFixed(5)
+    userLocation?.longitude.toFixed(5)??''
   )
   const [victimCount, setVictimCount] = useState(1)
   const [description, setDescription] = useState('')
   const [error, setError] = useState<string | null>(null)
 
   const handleUseGps = () => {
-    setLatitude(userLocation.latitude.toFixed(5))
-    setLongitude(userLocation.longitude.toFixed(5))
+    setLatitude(userLocation?.latitude.toFixed(5)??'')
+    setLongitude(userLocation?.longitude.toFixed(5)??'')
   }
 
   const handleSubmit = (e: FormEvent) => {
@@ -42,7 +42,7 @@ export function WitnessReportModal({
     const latNum = Number(latitude)
     const lonNum = Number(longitude)
     if (
-      Number.isNaN(latNum) ||
+      !latitude.trim() || !longitude.trim() || Number.isNaN(latNum) ||
       Number.isNaN(lonNum) ||
       latNum < -90 ||
       latNum > 90 ||
@@ -233,7 +233,7 @@ export function WitnessReportModal({
 
           <button
             type="button"
-            onClick={handleUseGps}
+            disabled={!userLocation} onClick={handleUseGps}
             className="flex items-center gap-1 rounded-md border border-slate-300 bg-slate-100 px-2.5 py-1 text-[11px] font-bold text-slate-700 hover:bg-slate-200 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-200"
           >
             <MapPin className="h-3.5 w-3.5 text-blue-600" />

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { afterEach, expect, it, vi } from 'vitest'
+import { beforeEach, afterEach, expect, it, vi } from 'vitest'
 import {
   act,
   cleanup,
@@ -66,7 +66,11 @@ const profile = {
 } satisfies Profile
 const original = axios.defaults.adapter
 const history = { items: [], total: 0, offset: 0, limit: 20 }
+beforeEach(() => {
+  vi.stubEnv('VITE_GOOGLE_MAPS_API_KEY', '')
+})
 afterEach(() => {
+  vi.unstubAllEnvs()
   cleanup()
   axios.defaults.adapter = original
   sessionStorage.clear()

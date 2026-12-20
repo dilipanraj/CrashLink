@@ -13,16 +13,23 @@ import { latLngBounds } from 'leaflet'
 import { HeatmapLayer } from '../components/MapView'
 import type { Point } from '../services/api/types'
 import { connectMaps, type Maps } from './googleMaps'
-import { gps, valid, type Fix } from './location'
-import { useStale } from './hooks'
+import { valid, type Fix } from './location'
+import { useGeolocation } from '../hooks/useGeolocation'
 
 export type Pin = Point & {
+  id?: string
+  selected?: boolean
   label: string
   kind?: 'hospital' | 'ambulance' | 'user'
   accuracy?: number
   weight?: number
 }
-type View = { pins: Pin[]; pick?: (p: Point) => void }
+type View = {
+  onSelect?: (id: string) => void
+  location?: ReturnType<typeof useGeolocation>
+  pins: Pin[]
+  pick?: (p: Point) => void
+}
 const center = { lat: 13.04, lng: 80.2 }
 const coords = (p: Point) => ({ lat: p.latitude, lng: p.longitude })
 const color = (p: Pin) =>
@@ -43,7 +50,7 @@ function Fit({ pins, pick }: View) {
       pick?.({ latitude: ll.lat, longitude: ll.lng })
     },
   })
-  const me = pins.find((p) => p.kind === 'user')
+  const me = pins.find((p) => p.kind === 'user') || pins.find((p) => p.selected)
   const bounds = JSON.stringify(
     (me ? [me] : pins).map((p) => [p.latitude, p.longitude]),
   )
@@ -56,7 +63,7 @@ function Fit({ pins, pick }: View) {
   }, [bounds, map])
   return null
 }
-function Leaflet({ pins, pick }: View) {
+function Leaflet({ pins, pick, onSelect }: View) {
   const heat = pins
     .filter((p) => p.weight !== undefined)
     .map((p) => ({ ...p, weight: p.weight! }))
@@ -79,7 +86,8 @@ function Leaflet({ pins, pick }: View) {
           <CircleMarker
             key={i}
             center={coords(p)}
-            radius={9}
+            eventHandlers={{ click: () => p.id && onSelect?.(p.id) }}
+            radius={p.selected ? 12 : 9}
             pathOptions={{ color: color(p), fillOpacity: 0.8 }}
           >
             <Popup>{p.label}</Popup>
@@ -104,6 +112,7 @@ function Google({
   pins,
   pick,
   mode,
+  onSelect,
   fail,
 }: View & { maps: Maps; mode: Mode; fail: () => void }) {
   const host = useRef<HTMLDivElement>(null)
@@ -166,6 +175,11 @@ function Google({
             'display:block;width:22px;height:22px;border-radius:50%;border:3px solid white;box-shadow:0 1px 6px #333;background:' +
             color(p)
           marker.append(dot)
+          const id = p.id
+          if (id && onSelect) {
+            const listener = marker.addListener('click', () => onSelect(id))
+            clean.push(() => listener.remove())
+          }
           clean.push(() => {
             marker.map = null
           })
@@ -184,7 +198,9 @@ function Google({
           clean.push(() => circle.setMap(null))
         }
       }
-      const me = visible.find((p) => p.kind === 'user')
+      const me =
+        visible.find((p) => p.kind === 'user') ||
+        visible.find((p) => p.selected)
       if (me || visible.length === 1) {
         instance.setCenter(coords(me || visible[0]))
         instance.setZoom(16)
@@ -206,7 +222,7 @@ function Google({
       fail()
     }
     return () => clean.forEach((fn) => fn())
-  }, [serialized, maps, fail])
+  }, [serialized, maps, fail, onSelect])
   return <div ref={host} className="h-80 rounded-xl" aria-label="Google Maps" />
 }
 export function FixDetails({ fix }: { fix: Fix }) {
@@ -223,30 +239,42 @@ export function FixDetails({ fix }: { fix: Fix }) {
     </p>
   )
 }
-export function MapPanel({ pins, pick }: View) {
+export function MapPanel({ pins, pick, location, onSelect }: View) {
   const key = import.meta.env.VITE_GOOGLE_MAPS_API_KEY?.trim()
   const [maps, setMaps] = useState<Maps>()
   const [failed, setFailed] = useState(false)
   const [leaflet, setLeaflet] = useState(false)
   const [mode, setMode] = useState<Mode>('roadmap')
-  const [fix, setFix] = useState<Fix>()
-  const stale = useStale(fix?.location_updated_at)
-  const [status, note] = useState('')
+  const local = useGeolocation()
+  const { fix, status, stale, locate } = location ?? local
   const fail = useCallback(() => {
     setFailed(true)
     setMaps(undefined)
   }, [])
   const visible = pins
     .filter(valid)
-    .map(({ latitude, longitude, label, kind, accuracy, weight }) => ({
-      latitude,
-      longitude,
-      label,
-      kind,
-      accuracy,
-      weight,
-    }))
-  const show = !!visible.length || !!pick
+    .map(
+      ({
+        latitude,
+        longitude,
+        label,
+        kind,
+        accuracy,
+        weight,
+        id,
+        selected,
+      }) => ({
+        id,
+        selected,
+        latitude,
+        longitude,
+        label,
+        kind,
+        accuracy,
+        weight,
+      }),
+    )
+  const show = !!visible.length || !!pick || !!location
   useEffect(() => {
     if (show && key) return connectMaps(key, setMaps, fail)
   }, [show, key, fail])
@@ -258,7 +286,7 @@ export function MapPanel({ pins, pick }: View) {
   const active = maps && !leaflet
   return (
     <div className="space-y-2">
-      <div className="row">
+      <div className="row flex flex-wrap items-center gap-2 text-sm [&>button]:rounded-lg [&>button]:bg-blue-600 [&>button]:px-3 [&>button]:py-2 [&>button]:text-white [&>select]:rounded-lg [&>select]:bg-slate-800 [&>select]:p-2 [&>select]:text-white">
         {maps && (
           <button type="button" onClick={() => setLeaflet(!leaflet)}>
             {leaflet ? 'Google Maps' : 'Leaflet'}
@@ -281,16 +309,7 @@ export function MapPanel({ pins, pick }: View) {
           <button
             type="button"
             disabled={status === 'Locating…'}
-            onClick={async () => {
-              note('Locating…')
-              setFix(undefined)
-              try {
-                setFix(await gps())
-                note('')
-              } catch (e) {
-                note((e as Error).message)
-              }
-            }}
+            onClick={locate}
           >
             Locate Me
           </button>
@@ -303,9 +322,16 @@ export function MapPanel({ pins, pick }: View) {
       {stale && <p role="alert">Stale position. Locate again.</p>}
       {fix && <FixDetails fix={fix} />}
       {active ? (
-        <Google maps={maps} mode={mode} pins={all} pick={pick} fail={fail} />
+        <Google
+          onSelect={onSelect}
+          maps={maps}
+          mode={mode}
+          pins={all}
+          pick={pick}
+          fail={fail}
+        />
       ) : (
-        <Leaflet pins={all} pick={pick} />
+        <Leaflet onSelect={onSelect} pins={all} pick={pick} />
       )}
     </div>
   )

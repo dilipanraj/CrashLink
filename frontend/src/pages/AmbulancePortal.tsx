@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import {
   Ambulance,
@@ -11,7 +11,7 @@ import {
   Shield,
 } from 'lucide-react'
 import { useAuth } from '../contexts/AuthContext'
-import { useGeolocation } from '../hooks/useGeolocation'
+import {MapPanel} from '../integration/MapPanel'
 import { mockDashboardIncidents } from '../services/fixtures/dashboardFixtures'
 
 type DispatchStatus =
@@ -40,7 +40,7 @@ const LIFECYCLE_ORDER: DispatchStatus[] = [
 export function AmbulancePortal() {
   const navigate = useNavigate()
   const { user, logout } = useAuth()
-  const userLocation = useGeolocation()
+
 
   const [incident] = useState(mockDashboardIncidents[0])
   const [dispatchStatus, setDispatchStatus] =
@@ -49,36 +49,7 @@ export function AmbulancePortal() {
     useState<UnitAvailability>('RESERVED')
   const [transitionError, setTransitionError] = useState<string | null>(null)
 
-  const [isStale, setIsStale] = useState(false)
-  const [formattedUpdated, setFormattedUpdated] = useState('Pending…')
-
   const displayName = user?.full_name || 'Karthik Raj'
-
-  useEffect(() => {
-    const checkStaleness = () => {
-      if (!userLocation.lastUpdated) {
-        setIsStale(false)
-        setFormattedUpdated('Pending…')
-        return
-      }
-      const updatedMs = Date.parse(userLocation.lastUpdated)
-      if (Number.isNaN(updatedMs)) {
-        setIsStale(false)
-        setFormattedUpdated('Pending…')
-        return
-      }
-      setIsStale(Date.now() - updatedMs > 30000)
-      setFormattedUpdated(new Date(updatedMs).toLocaleTimeString())
-    }
-
-    const initialTimer = window.setTimeout(checkStaleness, 0)
-    const interval = window.setInterval(checkStaleness, 5000)
-
-    return () => {
-      window.clearTimeout(initialTimer)
-      window.clearInterval(interval)
-    }
-  }, [userLocation.lastUpdated])
 
   const handleLogout = () => {
     logout()
@@ -320,33 +291,7 @@ export function AmbulancePortal() {
             Foreground GPS &amp; Tracking
           </h2>
 
-          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs">
-            <div className="flex items-center justify-between">
-              <span className="font-semibold text-emerald-400">
-                Live Unit Coordinates
-              </span>
-              {isStale && (
-                <span className="rounded bg-amber-500 px-1.5 py-0.5 text-[10px] font-bold text-slate-950">
-                  STALE &gt; 30s
-                </span>
-              )}
-            </div>
-            <div className="mt-2 font-mono text-sm text-white">
-              {userLocation.latitude.toFixed(5)},{' '}
-              {userLocation.longitude.toFixed(5)}
-            </div>
-            <div className="mt-1 text-slate-400">
-              Accuracy: ±{Math.round(userLocation.accuracy)} m
-            </div>
-            <div className="mt-1 text-slate-400">
-              Last updated: {formattedUpdated}
-            </div>
-            {userLocation.isFallback && (
-              <div className="mt-2 rounded bg-amber-950/70 px-2 py-1 text-[11px] text-amber-300">
-                Demo fallback location active (Chennai default).
-              </div>
-            )}
-          </div>
+          <MapPanel pins={[{...incident,label:'Demo pickup'}]}/>
 
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-xs text-slate-400">
             <div className="flex items-center gap-1 font-bold text-slate-200">
@@ -354,7 +299,7 @@ export function AmbulancePortal() {
               Foreground Tracking Notice
             </div>
             <p className="mt-1">
-              GPS updates every 5–10 seconds only while this page is open in the
+              Locate Me requests a current fix in the
               foreground. Background tracking is not guaranteed in this demo
               MVP.
             </p>

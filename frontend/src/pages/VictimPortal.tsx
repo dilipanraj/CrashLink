@@ -19,7 +19,8 @@ import {
   Volume2,
   Zap,
 } from 'lucide-react'
-import MapView from '../components/MapView'
+import {MapPanel} from '../integration/MapPanel'
+import {fresh} from '../integration/location'
 import ProfileDrawer from '../components/ProfileDrawer'
 import WitnessReportModal from '../components/WitnessReportModal'
 import AiAdvisoryCard from '../components/AiAdvisoryCard'
@@ -85,19 +86,9 @@ export default function VictimPortal() {
 
   const [countdownSeconds, setCountdownSeconds] = useState<number | null>(null)
   const idempotencyKeyRef = useRef<string | null>(null)
-  const latestLocationRef = useRef({
-    latitude: userLocation.latitude,
-    longitude: userLocation.longitude,
-    displayName,
-  })
-
-  useEffect(() => {
-    latestLocationRef.current = {
-      latitude: userLocation.latitude,
-      longitude: userLocation.longitude,
-      displayName,
-    }
-  }, [userLocation.latitude, userLocation.longitude, displayName])
+  const fix=userLocation.fix
+  const latestLocationRef=useRef({fix,displayName})
+  useEffect(()=>{latestLocationRef.current={fix,displayName}},[fix,displayName])
 
   const filteredIncidents = useMemo(() => {
     if (tab === 'ALL') return incidents
@@ -118,12 +109,16 @@ export default function VictimPortal() {
           idempotencyKeyRef.current || `sim-${Date.now()}-idempotent`
         idempotencyKeyRef.current = key
 
-        const loc = latestLocationRef.current
+        const {fix:loc,displayName:reporter}=latestLocationRef.current
+        if(!loc||!fresh(Date.parse(loc.location_updated_at))){
+          setCountdownSeconds(null)
+          return
+        }
 
         const newIncident: DashboardIncident = {
           id: `inc-${Math.floor(1000 + Math.random() * 9000)}`,
           incident_code: `INC-${Math.floor(1000 + Math.random() * 9000)}`,
-          location_name: 'Live Simulated Crash Location, Chennai',
+          location_name: 'Simulated crash location',
           latitude: loc.latitude,
           longitude: loc.longitude,
           severity_score: 88,
@@ -150,7 +145,7 @@ export default function VictimPortal() {
           base_note: 'Simulated collision vector (demo)',
           corridor_bonus: 16,
           night_bonus: 10,
-          victim_name: loc.displayName,
+          victim_name: reporter,
           blood_group: 'O+',
           emergency_contact: '+91 98765 43210 (Spouse)',
           ai_advisory: {
@@ -207,13 +202,14 @@ export default function VictimPortal() {
       return
     }
 
+    if(!fix||!fresh(Date.parse(fix.location_updated_at)))return
     setSosActive(true)
     const newIncident: DashboardIncident = {
       id: `inc-${Math.floor(1000 + Math.random() * 9000)}`,
       incident_code: `INC-${Math.floor(1000 + Math.random() * 9000)}`,
-      location_name: 'Manual SOS Location, Chennai',
-      latitude: userLocation.latitude,
-      longitude: userLocation.longitude,
+      location_name: 'Manual SOS location',
+      latitude: fix.latitude,
+      longitude: fix.longitude,
       severity_score: 96,
       severity_level: 'CRITICAL',
       status: 'ACTIVE',
@@ -354,7 +350,7 @@ export default function VictimPortal() {
 
             <button
               type="button"
-              onClick={handleManualSos}
+              disabled={!fix&&!sosActive} onClick={handleManualSos}
               className="flex items-center gap-1 rounded-md bg-red-600 px-3 py-1.5 font-bold text-white hover:bg-red-700"
             >
               <AlertTriangle className="h-3.5 w-3.5" />
@@ -363,7 +359,7 @@ export default function VictimPortal() {
 
             <button
               type="button"
-              onClick={handleStartSimulateCrash}
+              disabled={!fix} onClick={handleStartSimulateCrash}
               className="flex items-center gap-1 rounded-md bg-orange-500 px-3 py-1.5 font-bold text-white hover:bg-orange-600"
             >
               <Zap className="h-3.5 w-3.5" />
@@ -475,13 +471,9 @@ export default function VictimPortal() {
           </aside>
 
           {/* CENTER MAP */}
-          <main className="relative min-h-[360px]">
-            <MapView
-              incidents={incidents}
-              selectedIncidentId={selectedId}
-              onSelectIncident={setSelectedId}
-              userLocation={userLocation}
-            />
+          <main className="relative min-h-[360px] overflow-y-auto p-2">
+            {!fix&&<p className="text-sm">Use Locate Me for preview SOS or enter a witness location manually.</p>}
+            <MapPanel location={userLocation} onSelect={setSelectedId} pins={incidents.map(i=>({...i,selected:i.id===selectedId,label:i.incident_code}))}/>
           </main>
 
           {/* RIGHT DETAIL PANEL */}
@@ -627,10 +619,7 @@ export default function VictimPortal() {
         {/* WITNESS REPORT MODAL */}
         {witnessOpen && (
           <WitnessReportModal
-            userLocation={{
-              latitude: userLocation.latitude,
-              longitude: userLocation.longitude,
-            }}
+            userLocation={fix}
             victimName={displayName}
             onClose={() => setWitnessOpen(false)}
             onCreateIncident={handleWitnessCreate}

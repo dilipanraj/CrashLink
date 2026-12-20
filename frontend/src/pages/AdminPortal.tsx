@@ -25,7 +25,7 @@ import {
   YAxis,
 } from 'recharts'
 import { useAuth } from '../contexts/AuthContext'
-import MapView from '../components/MapView'
+import {MapPanel} from '../integration/MapPanel'
 import {
   aggregatedHotspotPoints,
   mockDashboardIncidents,
@@ -112,17 +112,6 @@ const AUDIT_LOGS = [
     time: '5 min ago',
   },
 ]
-
-const ADMIN_GPS_FALLBACK = {
-  latitude: 13.0418,
-  longitude: 80.2341,
-  accuracy: 500,
-  error: null,
-  loading: false,
-  lastUpdated: null,
-  isFallback: true,
-  retry: () => {},
-}
 
 function filterByDateAndDataset(
   incidents: DashboardIncident[],
@@ -539,14 +528,8 @@ export function AdminPortal() {
                   <MapPin className="h-3.5 w-3.5 text-red-400" />
                   Aggregated Accident Hotspot Heatmap (Privacy-Safe Cells)
                 </h3>
-                <div className="mt-3 h-64 w-full overflow-hidden rounded-xl border border-slate-800">
-                  <MapView
-                    incidents={filteredIncidents}
-                    selectedIncidentId={null}
-                    onSelectIncident={() => {}}
-                    userLocation={ADMIN_GPS_FALLBACK}
-                    hotspots={aggregatedHotspotPoints}
-                  />
+                <div className="mt-3 w-full">
+                  <MapPanel pins={aggregatedHotspotPoints.map(p=>({...p,label:p.weight+' demo incidents'}))}/>
                 </div>
               </div>
 

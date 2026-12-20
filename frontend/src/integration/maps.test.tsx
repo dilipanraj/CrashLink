@@ -171,3 +171,38 @@ it('throttles fixes and blocks late callbacks while hidden and after logout', as
   await vi.advanceTimersByTimeAsync(9000)
   expect(send).toHaveBeenCalledTimes(1)
 })
+
+it('preview requests a device fix on demand and never reports demo accuracy on denial', async () => {
+  vi.stubEnv('VITE_GOOGLE_MAPS_API_KEY', '')
+  const { default: Preview } = await import('../Preview')
+  window.history.replaceState(null, '', '/victim')
+  localStorage.setItem(
+    'crashlink_demo_user',
+    JSON.stringify({ role: 'VICTIM', full_name: 'Demo' }),
+  )
+  try {
+    const request = vi.fn<Geolocation['getCurrentPosition']>()
+    request.mockImplementationOnce((_, fail) =>
+      fail?.({ code: 1 } as GeolocationPositionError),
+    )
+    request.mockImplementationOnce((ok) => ok(sample()))
+    geo({ getCurrentPosition: request })
+    render(<Preview />)
+    const locate = await screen.findByRole('button', { name: 'Locate Me' })
+    expect(request).not.toHaveBeenCalled()
+    fireEvent.click(locate)
+    await screen.findByText(/Permission denied/)
+    expect(screen.queryByText(/±500/)).toBeNull()
+    expect(
+      (screen.getByText(/SOS \/ I'm OK/).closest('button') as HTMLButtonElement)
+        .disabled,
+    ).toBe(true)
+    fireEvent.click(locate)
+    await screen.findByText(/Device accuracy estimate ±12.5 m/)
+    expect(screen.getByText(/13.011000/)).toBeTruthy()
+    expect(request).toHaveBeenCalledTimes(2)
+  } finally {
+    localStorage.removeItem('crashlink_demo_user')
+    window.history.replaceState(null, '', '/')
+  }
+})
