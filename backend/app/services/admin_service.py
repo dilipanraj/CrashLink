@@ -13,7 +13,6 @@ from ..models import (
     AuditLog,
     Hospital,
     HospitalAvailability,
-    HospitalPrealert,
     Incident,
     IncidentEvent,
     Responder,
@@ -22,7 +21,10 @@ from ..models import (
 )
 from ..schemas.admin import AdminAuditLogRead, AdminPage, AdminUserRead
 from ..schemas.enums import IncidentStatus, ResponderVerificationStatus, UserRole
-from ..services.incident_service import IncidentNotFoundError, incident_to_read
+from ..services.incident_service import IncidentNotFoundError, incident_to_read, cancel_pending_work
+
+
+from .alert_service import create_incident_alerts
 
 
 class AdminForbiddenError(PermissionError):
@@ -209,12 +211,17 @@ def override_incident_status(
     now: datetime | None = None,
 ) -> Any:
     require_admin(user)
-    incident = db.scalar(select(Incident).where(Incident.id == incident_id))
+    incident = db.scalar(select(Incident).where(Incident.id == incident_id).with_for_update().execution_options(populate_existing=True))
     if incident is None:
         raise IncidentNotFoundError("Incident not found")
     target = target_status.value
     if incident.status == target:
+        if isinstance(db, Session):
+            _commit(db)
         return incident_to_read(incident)
+    allowed = {"POSSIBLE_CRASH": {"ACTIVE", "CANCELLED"}, "ACTIVE": {"RESOLVED", "CANCELLED"}}
+    if target not in allowed.get(incident.status, set()) or not incident.demo_mode or incident.is_synthetic:
+        raise AdminConflictError("Incident status transition is not permitted")
     timestamp = now or datetime.now(UTC)
     previous = incident.status
     incident.status = target
@@ -224,7 +231,7 @@ def override_incident_status(
     if target == IncidentStatus.RESOLVED.value:
         incident.resolved_at = timestamp
     if target in {IncidentStatus.CANCELLED.value, IncidentStatus.RESOLVED.value}:
-        _cancel_pending_work(db, incident.id, timestamp)
+        cancel_pending_work(db, incident, user, timestamp)
     event_type = {
         IncidentStatus.ACTIVE.value: "INCIDENT_CONFIRMED",
         IncidentStatus.CANCELLED.value: "INCIDENT_CANCELLED",
@@ -259,29 +266,11 @@ def override_incident_status(
             created_at=timestamp,
         )
     )
+    if target == "ACTIVE":
+        owner = db.get(User, incident.reported_by)
+        create_incident_alerts(db, incident=incident, owner=owner, now=timestamp)
     _commit(db)
     return incident_to_read(incident)
-
-
-def _cancel_pending_work(db: Session, incident_id: UUID, now: datetime) -> None:
-    responses = db.scalars(
-        select(ResponderResponse).where(
-            ResponderResponse.incident_id == incident_id,
-            ResponderResponse.status == "INVITED",
-        )
-    ).all()
-    for response in responses:
-        response.status = "CANCELLED"
-        response.updated_at = now
-    prealerts = db.scalars(
-        select(HospitalPrealert).where(
-            HospitalPrealert.incident_id == incident_id,
-            HospitalPrealert.status == "PENDING",
-        )
-    ).all()
-    for prealert in prealerts:
-        prealert.status = "CANCELLED"
-        prealert.updated_at = now
 
 
 def list_audit_logs(db: Session, user: User, *, limit: int, offset: int) -> AdminPage:

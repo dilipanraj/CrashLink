@@ -67,7 +67,7 @@ def create_alert(
         message=message,
         status="SIMULATED" if simulated else "PENDING",
         deduplication_key=key,
-        sent_at=created_at if simulated else None,
+        sent_at=None,
         created_at=created_at,
     )
     db.add(alert)

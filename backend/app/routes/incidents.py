@@ -15,6 +15,7 @@ from ..services.incident_service import (
     IncidentForbiddenError,
     IncidentNotFoundError,
     StaleGPSUpdateError,
+    LocationDisabledError,
     cancel_incident,
     confirm_incident,
     create_incident,
@@ -25,6 +26,8 @@ from ..services.incident_service import (
     resolve_incident,
     update_incident_location,
 )
+from ..services.ambulance_service import confirmed_scene
+from ..services.matching import match_and_publish
 from .websocket import make_incident_event
 
 
@@ -44,7 +47,9 @@ def _raise_service_error(exc: Exception) -> None:
         )
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail={"message": str(exc), "error_code": "INCIDENT_CONFLICT"},
+        detail={"message": str(exc), "error_code": (
+            "LOCATION_WRITE_DISABLED" if isinstance(exc, LocationDisabledError) else
+            "GPS_STALE" if isinstance(exc, StaleGPSUpdateError) else "INCIDENT_CONFLICT")},
     )
 
 
@@ -78,15 +83,18 @@ def create(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
     publisher=Depends(get_event_publisher),
 ):
     try:
-        mutation = create_incident(db, owner=current_user, payload=payload)
+        mutation = create_incident(db, owner=current_user, payload=payload, settings=settings)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
-    _schedule_ai_assessment(background_tasks, mutation, publisher)
     if mutation.changed:
         _schedule_realtime_event(background_tasks, publisher, "INCIDENT_CREATED", mutation.incident)
+    if mutation.incident.status == "ACTIVE" and confirmed_scene(mutation.incident):
+        background_tasks.add_task(match_and_publish, mutation.incident.id, settings, publisher)
+    _schedule_ai_assessment(background_tasks, mutation, publisher)
     response.status_code = status.HTTP_201_CREATED if mutation.created else status.HTTP_200_OK
     return _incident_envelope("Incident created" if mutation.created else "Incident already exists", mutation.incident)
 
@@ -121,15 +129,18 @@ def confirm(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
     publisher=Depends(get_event_publisher),
 ):
     try:
         mutation = confirm_incident(db, user=current_user, incident_id=incident_id)
     except (IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
-    _schedule_ai_assessment(background_tasks, mutation, publisher)
     if mutation.changed:
         _schedule_realtime_event(background_tasks, publisher, "INCIDENT_CONFIRMED", mutation.incident)
+    if mutation.incident.status == "ACTIVE" and confirmed_scene(mutation.incident):
+        background_tasks.add_task(match_and_publish, mutation.incident.id, settings, publisher)
+    _schedule_ai_assessment(background_tasks, mutation, publisher)
     return _incident_envelope("Incident confirmed" if mutation.changed else "Incident already active", mutation.incident)
 
 
@@ -202,7 +213,10 @@ def update_location(
             status_code=status_code,
             detail={"message": str(exc), "error_code": code},
         )
-    _schedule_realtime_event(background_tasks, publisher, "VICTIM_LOCATION_UPDATED", mutation.incident)
+    if mutation.changed:
+        _schedule_realtime_event(background_tasks, publisher, "VICTIM_LOCATION_UPDATED", mutation.incident)
+    if mutation.incident.status == "ACTIVE" and confirmed_scene(mutation.incident):
+        background_tasks.add_task(match_and_publish, mutation.incident.id, settings, publisher)
     return _incident_envelope("Incident location updated", mutation.incident)
 
 

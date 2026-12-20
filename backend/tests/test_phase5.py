@@ -9,7 +9,6 @@ from unittest.mock import AsyncMock, patch
 from fastapi.testclient import TestClient
 
 from app.config import Settings
-from app.dependencies import get_current_user, get_db
 from app.main import create_app
 from app.models import Incident, Responder, User
 from app.routes.websocket import ConnectionManager
@@ -84,7 +83,9 @@ def make_incident(status="ACTIVE"):
         severity_reasons=["credible SOS"],
         status=status,
         demo_mode=True,
-        is_synthetic=True,
+        is_synthetic=False,
+        location_source="GPS",
+        location_recorded_at=NOW,
         idempotency_key="phase5-key",
         detected_at=NOW,
         created_at=NOW,

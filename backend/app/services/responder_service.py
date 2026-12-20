@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .ambulance_service import confirmed_scene
 from ..models import AuditLog, Incident, IncidentEvent, Responder, ResponderResponse, User
 from ..schemas.responders import (
     BlurredResponderLocation,
@@ -19,7 +20,6 @@ from ..schemas.responders import (
 from ..schemas.enums import ResponderAssignedRole, ResponderResponseStatus, UserRole
 from ..utils.geo import blur_location, haversine_km
 from .alert_service import create_alert
-from .incident_service import IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError, get_incident_for_user
 
 
 class ResponderNotFoundError(LookupError):
@@ -111,16 +111,17 @@ def _view(
     *,
     exact_allowed: bool,
 ) -> ResponderInvitationRead:
-    blurred = blur_location(incident.latitude, incident.longitude)
+    blurred = (blur_location(incident.latitude, incident.longitude)
+               if incident.latitude is not None and incident.longitude is not None else None)
     exact = None
-    if exact_allowed and incident.status == "ACTIVE":
+    if exact_allowed and incident.status == "ACTIVE" and confirmed_scene(incident):
         exact = ExactResponderLocation(latitude=incident.latitude, longitude=incident.longitude)
     return ResponderInvitationRead(
         response_id=str(response.id),
         incident_id=str(incident.id),
         incident_type=incident.incident_type,
-        urgency_level=incident.severity_level,
-        location=BlurredResponderLocation(**blurred),
+        urgency_level=incident.severity_level or "UNKNOWN",
+        location=BlurredResponderLocation(**blurred) if blurred else None,
         exact_location=exact,
         status=response.status,
         assigned_role=response.assigned_role,
@@ -195,10 +196,13 @@ def match_responders(
     stale_seconds: int,
     now: datetime,
 ) -> list[tuple[Responder, float]]:
-    if incident.status != "ACTIVE":
-        raise ResponderConflictError("Only active incidents can match responders")
+    if incident.status != "ACTIVE" or incident.is_synthetic or not incident.demo_mode:
+        raise ResponderConflictError("Only active demonstration incidents can match responders")
+    if not confirmed_scene(incident):
+        raise ResponderConflictError("A confirmed incident location is required")
     responders = db.scalars(
-        select(Responder).where(
+        select(Responder).join(User, User.id == Responder.user_id).where(
+            User.is_active, User.role == "RESPONDER",
             Responder.verification_status == "DEMO_VERIFIED",
             Responder.is_available.is_(True),
         )
@@ -220,7 +224,7 @@ def match_responders(
     return sorted(matches, key=lambda item: (item[1], str(item[0].id)))
 
 
-def _ensure_invitation(db: Session, incident: Incident, responder: Responder, *, now: datetime) -> ResponderResponse:
+def _ensure_invitation(db: Session, incident: Incident, responder: Responder, *, now: datetime) -> tuple[ResponderResponse, bool]:
     existing = db.scalar(
         select(ResponderResponse).where(
             ResponderResponse.incident_id == incident.id,
@@ -228,7 +232,7 @@ def _ensure_invitation(db: Session, incident: Incident, responder: Responder, *,
         )
     )
     if existing is not None:
-        return existing
+        return existing, False
     response = ResponderResponse(
         id=uuid4(),
         incident_id=incident.id,
@@ -248,7 +252,7 @@ def _ensure_invitation(db: Session, incident: Incident, responder: Responder, *,
         recipient_user_id=responder.user_id,
         now=now,
     )
-    return response
+    return response, True
 
 
 def invite_nearby_responders(
@@ -258,18 +262,16 @@ def invite_nearby_responders(
     radius_km: float,
     stale_seconds: int,
     now: datetime,
-) -> list[tuple[ResponderResponse, float]]:
-    matches = match_responders(
-        db,
-        incident,
-        radius_km=radius_km,
-        stale_seconds=stale_seconds,
-        now=now,
-    )
-    responses = [(_ensure_invitation(db, incident, responder, now=now), distance) for responder, distance in matches]
-    if responses:
-        _commit(db)
-    return responses
+) -> list[tuple[UUID, UUID]]:
+    # The caller holds the incident row lock across matching and insertion.
+    matches = match_responders(db, incident, radius_km=radius_km,
+                               stale_seconds=stale_seconds, now=now)
+    inserted = []
+    for responder, _distance in matches:
+        response, created = _ensure_invitation(db, incident, responder, now=now)
+        if created:
+            inserted.append((response.id, responder.user_id))
+    return inserted
 
 
 def _get_response_for_user(db: Session, user: User, response_id: UUID) -> tuple[ResponderResponse, Responder, Incident]:
@@ -279,11 +281,14 @@ def _get_response_for_user(db: Session, user: User, response_id: UUID) -> tuple[
     if response is None:
         raise ResponderNotFoundError("Responder invitation not found")
     responder = db.scalar(select(Responder).where(Responder.id == response.responder_id))
-    incident = db.scalar(select(Incident).where(Incident.id == response.incident_id))
+    incident = db.scalar(select(Incident).where(Incident.id == response.incident_id)
+                         .with_for_update().execution_options(populate_existing=True))
     if responder is None or incident is None:
         raise ResponderNotFoundError("Responder invitation not found")
     if responder.user_id != user.id:
         raise ResponderForbiddenError("Responder invitation is not assigned to this user")
+    if isinstance(db, Session):
+        db.refresh(response)
     return response, responder, incident
 
 
@@ -302,8 +307,8 @@ def list_invitations(
     items = []
     for response in responses:
         incident = response.incident or db.scalar(select(Incident).where(Incident.id == response.incident_id))
-        if incident is not None:
-            items.append(_view(response, incident, exact_allowed=response.status in {"ACCEPTED", "ON_MY_WAY", "ON_SCENE", "COMPLETED"}))
+        if incident is not None and incident.latitude is not None and incident.longitude is not None:
+            items.append(_view(response, incident, exact_allowed=response.status in {"ACCEPTED", "ON_MY_WAY", "ON_SCENE", "NEED_MORE_HELP"}))
     return ResponderInvitationPage(items=items, total=len(items))
 
 
@@ -311,8 +316,10 @@ def accept_invitation(db: Session, user: User, response_id: UUID, *, now: dateti
     if not safety_checklist_confirmed:
         raise ResponderConflictError("Safety checklist confirmation is required")
     response, responder, incident = _get_response_for_user(db, user, response_id)
-    if incident.status != "ACTIVE":
-        raise ResponderConflictError("Only active incidents can be accepted")
+    if incident.status != "ACTIVE" or incident.is_synthetic or not incident.demo_mode:
+        raise ResponderConflictError("Only active demonstration incidents can be accepted")
+    if not confirmed_scene(incident):
+        raise ResponderConflictError("A confirmed incident location is required")
     if responder.verification_status != "DEMO_VERIFIED":
         raise ResponderConflictError("Responder is not verified")
     if response.status != ResponderResponseStatus.INVITED.value:
@@ -375,8 +382,12 @@ def escalate_invitation(
     stale_seconds: int,
 ) -> ResponderInvitationPage:
     response, _responder, incident = _get_response_for_user(db, user, response_id)
-    if incident.status != "ACTIVE":
-        raise ResponderConflictError("Closed incidents cannot escalate")
+    if incident.status != "ACTIVE" or incident.is_synthetic or not incident.demo_mode:
+        raise ResponderConflictError("Only active demonstration incidents can escalate")
+    if not confirmed_scene(incident):
+        raise ResponderConflictError("A confirmed incident location is required")
+    if response.status == "NEED_MORE_HELP":
+        return ResponderInvitationPage(items=[_view(response, incident, exact_allowed=True)], total=1)
     if response.status not in {"ACCEPTED", "ON_MY_WAY", "ON_SCENE", "NEED_MORE_HELP"}:
         raise ResponderConflictError("Responder is not eligible to escalate")
     response.status = ResponderResponseStatus.NEED_MORE_HELP.value
@@ -401,10 +412,12 @@ def escalate_invitation(
         stale_seconds=stale_seconds,
         now=now,
     )
-    items = [_ensure_invitation(db, incident, responder, now=now) for responder, _distance in matches if responder.id != response.responder_id]
+    for responder, _distance in matches:
+        if responder.id != response.responder_id:
+            _ensure_invitation(db, incident, responder, now=now)
     _commit(db)
     return ResponderInvitationPage(
-        items=[_view(item, incident, exact_allowed=False) for item in items],
-        total=len(items),
+        items=[_view(response, incident, exact_allowed=True)],
+        total=1,
     )
 

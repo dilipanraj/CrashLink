@@ -8,6 +8,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from .ambulance_service import confirmed_scene
 from ..models import AuditLog, Hospital, HospitalAvailability, HospitalPrealert, Incident, IncidentEvent, User
 from ..schemas.enums import HospitalPrealertStatus, UserRole
 from ..schemas.hospitals import (
@@ -20,7 +21,7 @@ from ..schemas.hospitals import (
     PrealertRead,
 )
 from ..utils.geo import haversine_km
-from .incident_service import IncidentConflictError, IncidentForbiddenError, IncidentNotFoundError, get_incident_for_user
+from .incident_service import IncidentNotFoundError
 
 
 class HospitalNotFoundError(LookupError):
@@ -33,6 +34,17 @@ class HospitalForbiddenError(PermissionError):
 
 class HospitalConflictError(RuntimeError):
     pass
+
+
+class HospitalLocationRequired(HospitalConflictError):
+    pass
+
+
+def require_scene(incident):
+    if incident.status != "ACTIVE" or not incident.demo_mode or incident.is_synthetic:
+        raise HospitalConflictError("Only active demonstration incidents can coordinate hospitals")
+    if not confirmed_scene(incident):
+        raise HospitalLocationRequired("A confirmed incident location is required")
 
 
 def _commit(db: Session) -> None:
@@ -108,8 +120,7 @@ def match_hospitals(
     now: datetime,
     required_capabilities: set[str] | None = None,
 ) -> HospitalMatchPage:
-    if incident.status != "ACTIVE":
-        raise HospitalConflictError("Only active incidents can match hospitals")
+    require_scene(incident)
     required = required_capabilities or set()
     results: list[HospitalMatchRead] = []
     for hospital, availability in _rows(db):
@@ -233,7 +244,7 @@ def create_prealert(
     hospital_id: UUID,
     now: datetime,
 ) -> PrealertRead:
-    incident = db.scalar(select(Incident).where(Incident.id == incident_id))
+    incident = db.scalar(select(Incident).where(Incident.id == incident_id).with_for_update().execution_options(populate_existing=True))
     if incident is None:
         raise IncidentNotFoundError("Incident not found")
     hospital = db.scalar(select(Hospital).where(Hospital.id == hospital_id))
@@ -247,8 +258,7 @@ def create_prealert(
     elif user.role != UserRole.ADMIN.value:
         if user.id not in {incident.reported_by, incident.victim_user_id}:
             raise HospitalForbiddenError("Incident ownership is required to create a prealert")
-    if not incident.demo_mode or incident.status != "ACTIVE":
-        raise HospitalConflictError("Only active demo incidents can receive a prealert")
+    require_scene(incident)
     existing = db.scalar(
         select(HospitalPrealert).where(
             HospitalPrealert.incident_id == incident_id,
@@ -300,6 +310,21 @@ def update_prealert_status(
         raise HospitalNotFoundError("Hospital prealert not found")
     if prealert.hospital_id != hospital.id:
         raise HospitalForbiddenError("Prealert is assigned to another hospital")
+    rejection_reason = rejection_reason.strip() if rejection_reason else None
+    if isinstance(db, Session):
+        incident = db.scalar(select(Incident).where(Incident.id == prealert.incident_id)
+                             .with_for_update().execution_options(populate_existing=True))
+        db.refresh(prealert)
+        if incident.status != "ACTIVE" or incident.is_synthetic or not incident.demo_mode:
+            raise HospitalConflictError("Only active demonstration incidents can coordinate hospitals")
+        if target == HospitalPrealertStatus.ACCEPTED and prealert.status == "PENDING":
+            accepted = db.scalar(select(HospitalPrealert.id).where(
+                HospitalPrealert.incident_id == incident.id,
+                HospitalPrealert.id != prealert.id,
+                HospitalPrealert.status.in_(["ACCEPTED", "PATIENT_ARRIVED"]),
+            ).limit(1))
+            if accepted is not None:
+                raise HospitalConflictError("Another hospital already accepted this incident")
     if target == HospitalPrealertStatus.REJECTED and not rejection_reason:
         raise HospitalConflictError("A rejection reason is required")
     if target == HospitalPrealertStatus.ACCEPTED and prealert.status != HospitalPrealertStatus.PENDING.value:
@@ -315,6 +340,8 @@ def update_prealert_status(
             return _prealert_read(prealert)
         raise HospitalConflictError("Only an accepted prealert can mark patient arrival")
 
+    if target == HospitalPrealertStatus.CANCELLED or target == HospitalPrealertStatus.PENDING:
+        raise HospitalConflictError("Unsupported hospital transition")
     prealert.status = target.value
     prealert.rejection_reason = rejection_reason if target == HospitalPrealertStatus.REJECTED else None
     prealert.responded_at = now

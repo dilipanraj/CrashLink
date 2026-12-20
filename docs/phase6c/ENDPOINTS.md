@@ -1,0 +1,64 @@
+# Phase 6C registered endpoints
+
+Generated from the integrated FastAPI OpenAPI schema using offline configuration.
+
+| Method | Path |
+| --- | --- |
+| GET | `/api/v1/health` |
+| GET | `/api/v1/users/me` |
+| PATCH | `/api/v1/users/me` |
+| GET | `/api/v1/contacts` |
+| POST | `/api/v1/contacts` |
+| PATCH | `/api/v1/contacts/{contact_id}` |
+| DELETE | `/api/v1/contacts/{contact_id}` |
+| GET | `/api/v1/devices` |
+| POST | `/api/v1/devices` |
+| POST | `/api/v1/incidents` |
+| GET | `/api/v1/incidents` |
+| GET | `/api/v1/incidents/{incident_id}` |
+| POST | `/api/v1/incidents/{incident_id}/confirm` |
+| POST | `/api/v1/incidents/{incident_id}/cancel` |
+| POST | `/api/v1/incidents/{incident_id}/resolve` |
+| PATCH | `/api/v1/incidents/{incident_id}/location` |
+| GET | `/api/v1/incidents/{incident_id}/timeline` |
+| GET | `/api/v1/responders/me` |
+| PATCH | `/api/v1/responders/me/availability` |
+| PATCH | `/api/v1/responders/me/location` |
+| GET | `/api/v1/responders/me/invitations` |
+| GET | `/api/v1/responders/nearby` |
+| POST | `/api/v1/responder-responses/{response_id}/accept` |
+| POST | `/api/v1/responder-responses/{response_id}/decline` |
+| PATCH | `/api/v1/responder-responses/{response_id}/status` |
+| POST | `/api/v1/responder-responses/{response_id}/escalate` |
+| GET | `/api/v1/hospitals` |
+| GET | `/api/v1/hospitals/nearby` |
+| GET | `/api/v1/hospitals/me` |
+| PATCH | `/api/v1/hospitals/me/availability` |
+| POST | `/api/v1/hospitals/prealert` |
+| GET | `/api/v1/hospital-prealerts/me` |
+| PATCH | `/api/v1/hospital-prealerts/{prealert_id}/status` |
+| GET | `/api/v1/alerts/me` |
+| GET | `/api/v1/incidents/{incident_id}/alerts` |
+| GET | `/api/v1/admin/overview` |
+| GET | `/api/v1/admin/users` |
+| PATCH | `/api/v1/admin/responders/{responder_id}/verification` |
+| PATCH | `/api/v1/admin/incidents/{incident_id}/status` |
+| GET | `/api/v1/admin/audit-logs` |
+| POST | `/api/v1/incidents/{id}/ai-assess` |
+| GET | `/api/v1/incidents/{id}/ai-assessment` |
+| GET | `/api/v1/ambulances/me` |
+| PATCH | `/api/v1/ambulances/me/availability` |
+| PATCH | `/api/v1/ambulances/me/location` |
+| GET | `/api/v1/ambulances/nearby` |
+| POST | `/api/v1/ambulances/dispatch` |
+| GET | `/api/v1/dispatches/me` |
+| GET | `/api/v1/dispatches/{id}` |
+| PATCH | `/api/v1/dispatches/{id}/status` |
+| GET | `/api/v1/analytics/summary` |
+| GET | `/api/v1/analytics/hotspots` |
+| GET | `/api/v1/analytics/hourly` |
+| GET | `/api/v1/analytics/daily` |
+| GET | `/api/v1/analytics/locations` |
+| GET | `/api/v1/analytics/response-times` |
+
+The API exposes 56 REST operations. The WebSocket endpoint is `/ws/incidents` and is verified separately against the Phase 6D handshake.

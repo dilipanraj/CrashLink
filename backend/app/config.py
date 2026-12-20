@@ -6,8 +6,9 @@ import json
 from functools import lru_cache
 from pathlib import Path
 from typing import Final
+from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -36,7 +37,10 @@ class Settings(BaseSettings):
     supabase_jwt_secret: SecretStr | None = Field(default=None, repr=False)
     supabase_jwks_url: str | None = None
     supabase_issuer: str | None = None
-    supabase_audience: str = "authenticated"
+    supabase_audience: str | None = None
+
+    supabase_jwt_issuer: str | None = None
+    supabase_jwt_audience: str | None = None
 
     frontend_url: str = "http://localhost:5173"
     # Comma-separated or JSON-list form is accepted; FRONTEND_URL is always
@@ -44,6 +48,7 @@ class Settings(BaseSettings):
     cors_origins: str | None = None
 
     demo_mode: bool = True
+    allow_unknown_incident_location: bool = False
     gps_stale_seconds: int = Field(default=60, ge=1)
     responder_initial_radius_km: float = Field(default=1.0, gt=0)
     responder_escalation_radius_km: float = Field(default=3.0, gt=0)
@@ -66,6 +71,19 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
+    @model_validator(mode="after")
+    def validate_settings(self):
+        for canonical, alias in (
+            (self.supabase_jwt_issuer, self.supabase_issuer),
+            (self.supabase_jwt_audience, self.supabase_audience),
+        ):
+            if canonical and alias and canonical.strip().rstrip("/") != alias.strip().rstrip("/"):
+                raise ValueError("Conflicting canonical and legacy Supabase JWT settings")
+        self.supabase_issuer = self.supabase_jwt_issuer or self.supabase_issuer
+        self.supabase_audience = self.supabase_jwt_audience or self.supabase_audience or "authenticated"
+        _ = self.cors_origins_list
+        return self
+
     @property
     def cors_origins_list(self) -> list[str]:
         """Return a de-duplicated CORS allowlist without credentials or paths."""
@@ -86,7 +104,13 @@ class Settings(BaseSettings):
         result: list[str] = []
         for value in values:
             origin = value.strip().rstrip("/")
-            if origin and origin not in result:
+            if not origin:
+                continue
+            url = urlsplit(origin)
+            if (url.scheme not in {"https", "http"} or not url.hostname or url.username
+                    or url.password or url.path or url.query or url.fragment or "*" in origin):
+                raise ValueError("CORS requires explicit HTTP(S) origins")
+            if origin not in result:
                 result.append(origin)
         return result
 

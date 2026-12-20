@@ -50,6 +50,16 @@ def require(condition, code="FORBIDDEN", status=403):
         raise DispatchError(code, status)
 
 
+def confirmed_scene(incident):
+    """Capture freshness belongs at ingestion, not at dispatch time."""
+    return (
+        incident.location_source in {"GPS", "MANUAL"}
+        and incident.location_recorded_at is not None
+        and incident.latitude is not None and -90 <= incident.latitude <= 90
+        and incident.longitude is not None and -180 <= incident.longitude <= 180
+    )
+
+
 def utcnow():
     return datetime.now(UTC)
 
@@ -210,6 +220,8 @@ class AmbulanceService:
             "INCIDENT_NOT_ACTIVE",
             409,
         )
+        # Called before distance calculations and again under the reservation lock.
+        require(confirmed_scene(incident), "LOCATION_REQUIRED", 409)
         stmt = (
             select(Ambulance)
             .join(User, User.id == Ambulance.driver_user_id)
@@ -534,7 +546,7 @@ class AmbulanceService:
                     "latitude": unit.latitude,
                     "longitude": unit.longitude,
                 }
-            if driver or self.role == "ADMIN":
+            if (driver or self.role == "ADMIN") and confirmed_scene(incident):
                 view["incident_location"] = {
                     "latitude": incident.latitude,
                     "longitude": incident.longitude,

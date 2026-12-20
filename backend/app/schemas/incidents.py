@@ -1,9 +1,9 @@
 """Incident, GPS, and timeline schemas."""
 
 from datetime import datetime
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from .common import APIModel, normalize_optional_uuid, normalize_optional_utc, normalize_utc
 from .enums import IncidentSource, IncidentStatus, IncidentType, SeverityLevel
@@ -12,9 +12,29 @@ from .enums import IncidentSource, IncidentStatus, IncidentType, SeverityLevel
 class IncidentCreate(APIModel):
     incident_type: IncidentType
     source: IncidentSource
-    latitude: float = Field(ge=-90, le=90)
-    longitude: float = Field(ge=-180, le=180)
-    gps_accuracy: float | None = Field(default=None, ge=0)
+    latitude: float | None = Field(default=None, ge=-90, le=90)
+    longitude: float | None = Field(default=None, ge=-180, le=180)
+    gps_accuracy: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    location_source: Literal["GPS", "MANUAL", "UNAVAILABLE"] | None = None
+    recorded_at: datetime | None = None
+
+    _recorded_at_is_utc = field_validator("recorded_at", mode="before")(normalize_optional_utc)
+
+    @model_validator(mode="after")
+    def location_shape(self):
+        if self.location_source == "UNAVAILABLE":
+            if any(value is not None for value in (self.latitude, self.longitude, self.gps_accuracy, self.recorded_at)):
+                raise ValueError("An unavailable location cannot include a pin, accuracy or time")
+        elif self.latitude is None or self.longitude is None:
+            raise ValueError("Both coordinates are required")
+        elif self.location_source and self.recorded_at is None:
+            raise ValueError("A confirmed pin requires a capture timestamp")
+        elif self.location_source == "MANUAL" and self.gps_accuracy is not None:
+            raise ValueError("Manual pins cannot claim GPS accuracy")
+        elif self.location_source is None and self.recorded_at is not None:
+            raise ValueError("A capture timestamp requires a location source")
+        return self
+
     location_name: str | None = Field(default=None, max_length=255)
     landmark: str | None = Field(default=None, max_length=255)
     description: str | None = Field(default=None, max_length=5000)
@@ -32,8 +52,10 @@ class IncidentRead(APIModel):
     victim_user_id: str | None = None
     incident_type: IncidentType
     source: IncidentSource
-    latitude: float
-    longitude: float
+    latitude: float | None
+    longitude: float | None
+    location_source: Literal["GPS", "MANUAL", "UNAVAILABLE", "LEGACY"] = "LEGACY"
+    recorded_at: datetime | None = None
     gps_accuracy: float | None = None
     location_name: str | None = None
     landmark: str | None = None
@@ -62,10 +84,19 @@ class IncidentRead(APIModel):
 class IncidentLocationUpdate(APIModel):
     latitude: float = Field(ge=-90, le=90)
     longitude: float = Field(ge=-180, le=180)
-    accuracy: float | None = Field(default=None, ge=0)
+    accuracy: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    location_source: Literal["GPS", "MANUAL"] | None = None
     recorded_at: datetime | None = None
 
     _recorded_at_is_utc = field_validator("recorded_at", mode="before")(normalize_optional_utc)
+
+    @model_validator(mode="after")
+    def location_shape(self):
+        if self.location_source and self.recorded_at is None:
+            raise ValueError("A confirmed pin requires a capture timestamp")
+        if self.location_source == "MANUAL" and self.accuracy is not None:
+            raise ValueError("Manual pins cannot claim GPS accuracy")
+        return self
 
 
 class IncidentEventRead(APIModel):

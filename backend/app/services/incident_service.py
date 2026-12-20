@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 import logging
+from hashlib import sha256
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, Callable
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 from sqlalchemy.orm import Session
 
 from ..config import Settings
@@ -21,7 +22,6 @@ from ..models import (
     ResponderResponse,
     User,
 )
-from ..schemas.alerts import AlertRead
 from ..schemas.enums import IncidentSource, IncidentStatus, UserRole
 from ..schemas.incidents import (
     IncidentCreate,
@@ -30,6 +30,7 @@ from ..schemas.incidents import (
     IncidentPage,
     IncidentRead,
 )
+from .ambulance_service import AmbulanceService
 from .alert_service import create_incident_alerts
 from .severity_engine import assess_severity
 
@@ -47,6 +48,19 @@ class IncidentForbiddenError(PermissionError):
 
 class IncidentConflictError(RuntimeError):
     pass
+
+
+class LocationDisabledError(IncidentConflictError):
+    pass
+
+
+def validate_capture(recorded_at, source, now, stale_seconds):
+    if recorded_at is None:
+        return
+    if recorded_at > now + timedelta(minutes=5):
+        raise IncidentConflictError("Capture timestamp is too far in the future")
+    if source in {None, "GPS"} and now - recorded_at > timedelta(seconds=stale_seconds):
+        raise StaleGPSUpdateError("GPS update is stale")
 
 
 class StaleGPSUpdateError(IncidentConflictError):
@@ -141,8 +155,9 @@ def _incident_scope(user: User):
     return or_(Incident.reported_by == user.id, Incident.victim_user_id == user.id)
 
 
-def get_incident_for_user(db: Session, user: User, incident_id: UUID) -> Incident:
-    incident = db.scalar(select(Incident).where(Incident.id == incident_id))
+def get_incident_for_user(db: Session, user: User, incident_id: UUID, *, lock=False) -> Incident:
+    stmt = select(Incident).where(Incident.id == incident_id)
+    incident = db.scalar(stmt.with_for_update().execution_options(populate_existing=True) if lock else stmt)
     if incident is None:
         raise IncidentNotFoundError("Incident not found")
     if user.role != UserRole.ADMIN.value and user.id not in {
@@ -164,12 +179,14 @@ def incident_to_read(incident: Incident) -> IncidentRead:
         latitude=incident.latitude,
         longitude=incident.longitude,
         gps_accuracy=incident.gps_accuracy,
+        location_source=incident.location_source or "LEGACY",
+        recorded_at=incident.location_recorded_at,
         location_name=incident.location_name,
         landmark=incident.landmark,
         description=incident.description,
         reported_victim_count=incident.reported_victim_count,
         severity_score=incident.severity_score,
-        severity_level=incident.severity_level,
+        severity_level=incident.severity_level or "UNKNOWN",
         severity_reasons=incident.severity_reasons or [],
         sensor_summary=incident.sensor_summary,
         status=incident.status,
@@ -201,19 +218,37 @@ def create_incident(
     *,
     owner: User,
     payload: IncidentCreate,
+    settings: Settings | None = None,
     now: datetime | None = None,
 ) -> IncidentMutation:
     """Create an idempotent incident using the canonical Incident model."""
 
+    # Serialize creation for one key across PostgreSQL workers.
+    if isinstance(db, Session) and db.get_bind().dialect.name == "postgresql":
+        db.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+                   {"key": "crashlink:incident:" + payload.idempotency_key})
+    fingerprint = sha256(payload.model_dump_json(exclude={"demo_mode"}).encode()).hexdigest()
     existing = db.scalar(
         select(Incident).where(Incident.idempotency_key == payload.idempotency_key)
     )
     if existing is not None:
         if existing.reported_by != owner.id:
             raise IncidentConflictError("Idempotency key belongs to another user")
+        if isinstance(db, Session):
+            audit = db.scalar(select(AuditLog).where(
+                AuditLog.entity_id == existing.id, AuditLog.action == "INCIDENT_CREATED"
+            ))
+            original = (audit.audit_metadata or {}).get("request_fingerprint") if audit else None
+            if original and original != fingerprint:
+                raise IncidentConflictError("Idempotency key already used for different input")
+            _commit(db)
         return IncidentMutation(existing, changed=False, created=False)
 
     timestamp = now or datetime.now(UTC)
+    if payload.location_source == "UNAVAILABLE" and not (settings and settings.allow_unknown_incident_location):
+        raise LocationDisabledError("Unknown-location submissions are disabled")
+    validate_capture(payload.recorded_at, payload.location_source, timestamp,
+                     settings.gps_stale_seconds if settings else 60)
     source = payload.source.value
     active = source in {
         IncidentSource.MANUAL_SOS.value,
@@ -237,6 +272,8 @@ def create_incident(
         latitude=payload.latitude,
         longitude=payload.longitude,
         gps_accuracy=payload.gps_accuracy,
+        location_source=payload.location_source or "LEGACY",
+        location_recorded_at=payload.recorded_at,
         location_name=payload.location_name,
         landmark=payload.landmark,
         description=payload.description,
@@ -256,6 +293,10 @@ def create_incident(
     )
     db.add(incident)
     _flush(db)
+    if payload.recorded_at is not None:
+        db.add(IncidentLocation(incident_id=incident.id, latitude=payload.latitude,
+                                longitude=payload.longitude, accuracy=payload.gps_accuracy,
+                                recorded_at=payload.recorded_at))
     db.add(
         _event(
             incident,
@@ -271,7 +312,7 @@ def create_incident(
             incident,
             action="INCIDENT_CREATED",
             actor_user_id=owner.id,
-            metadata={"status": incident.status, "demo_mode": True},
+            metadata={"status": incident.status, "demo_mode": True, "request_fingerprint": fingerprint},
             now=timestamp,
         )
     )
@@ -309,7 +350,8 @@ def list_incidents(
     )
 
 
-def _cancel_pending_work(db: Session, incident_id: UUID, now: datetime) -> None:
+def cancel_pending_work(db: Session, incident: Incident, user: User, now: datetime) -> None:
+    incident_id = incident.id
     responses = db.scalars(
         select(ResponderResponse).where(
             ResponderResponse.incident_id == incident_id,
@@ -329,6 +371,9 @@ def _cancel_pending_work(db: Session, incident_id: UUID, now: datetime) -> None:
     for prealert in prealerts:
         prealert.status = "CANCELLED"
         prealert.updated_at = now
+    if isinstance(db, Session) and incident.demo_mode and not incident.is_synthetic:
+        db.flush()
+        AmbulanceService(db, user.id).cancel_for_closure(incident_id)
 
 
 def confirm_incident(
@@ -338,8 +383,10 @@ def confirm_incident(
     incident_id: UUID,
     now: datetime | None = None,
 ) -> IncidentMutation:
-    incident = get_incident_for_user(db, user, incident_id)
+    incident = get_incident_for_user(db, user, incident_id, lock=True)
     if incident.status == IncidentStatus.ACTIVE.value:
+        if isinstance(db, Session):
+            _commit(db)
         return IncidentMutation(incident, changed=False)
     if incident.status != IncidentStatus.POSSIBLE_CRASH.value:
         raise IncidentConflictError("Only a possible crash can be confirmed")
@@ -366,7 +413,8 @@ def confirm_incident(
             now=timestamp,
         )
     )
-    create_incident_alerts(db, incident=incident, owner=user, now=timestamp)
+    owner = user if user.id == incident.reported_by else db.get(User, incident.reported_by)
+    create_incident_alerts(db, incident=incident, owner=owner, now=timestamp)
     _commit(db)
     _run_post_commit_hooks(db, incident.id, "INCIDENT_CONFIRMED")
     return IncidentMutation(incident, changed=True)
@@ -379,7 +427,7 @@ def cancel_incident(
     incident_id: UUID,
     now: datetime | None = None,
 ) -> IncidentMutation:
-    incident = get_incident_for_user(db, user, incident_id)
+    incident = get_incident_for_user(db, user, incident_id, lock=True)
     if incident.status == IncidentStatus.CANCELLED.value:
         return IncidentMutation(incident, changed=False)
     if incident.status not in {
@@ -390,7 +438,7 @@ def cancel_incident(
     timestamp = now or datetime.now(UTC)
     incident.status = IncidentStatus.CANCELLED.value
     incident.updated_at = timestamp
-    _cancel_pending_work(db, incident.id, timestamp)
+    cancel_pending_work(db, incident, user, timestamp)
     db.add(
         _event(
             incident,
@@ -425,7 +473,7 @@ def resolve_incident(
     incident_id: UUID,
     now: datetime | None = None,
 ) -> IncidentMutation:
-    incident = get_incident_for_user(db, user, incident_id)
+    incident = get_incident_for_user(db, user, incident_id, lock=True)
     if incident.status == IncidentStatus.RESOLVED.value:
         return IncidentMutation(incident, changed=False)
     if incident.status != IncidentStatus.ACTIVE.value:
@@ -434,7 +482,7 @@ def resolve_incident(
     incident.status = IncidentStatus.RESOLVED.value
     incident.resolved_at = timestamp
     incident.updated_at = timestamp
-    _cancel_pending_work(db, incident.id, timestamp)
+    cancel_pending_work(db, incident, user, timestamp)
     db.add(
         _event(
             incident,
@@ -471,7 +519,7 @@ def update_incident_location(
     gps_stale_seconds: int,
     now: datetime | None = None,
 ) -> IncidentMutation:
-    incident = get_incident_for_user(db, user, incident_id)
+    incident = get_incident_for_user(db, user, incident_id, lock=True)
     if incident.status not in {
         IncidentStatus.POSSIBLE_CRASH.value,
         IncidentStatus.ACTIVE.value,
@@ -479,14 +527,26 @@ def update_incident_location(
         raise IncidentConflictError("Location cannot be updated for a closed incident")
     timestamp = now or datetime.now(UTC)
     recorded_at = payload.recorded_at or timestamp
-    if recorded_at > timestamp + timedelta(minutes=5):
-        raise IncidentConflictError("GPS timestamp is too far in the future")
-    if timestamp - recorded_at > timedelta(seconds=gps_stale_seconds):
-        raise StaleGPSUpdateError("GPS update is stale")
-
+    source = payload.location_source
+    if incident.source == "WITNESS_REPORT" and source != "MANUAL":
+        raise IncidentConflictError("Confirm the accident scene manually for a witness report")
+    if source is None and incident.location_source not in {None, "LEGACY"}:
+        raise IncidentConflictError("A confirmed location source is required")
+    previous = incident.location_recorded_at
+    if previous and recorded_at <= previous:
+        if recorded_at == previous and (
+            incident.latitude, incident.longitude, incident.gps_accuracy, incident.location_source
+        ) == (payload.latitude, payload.longitude, payload.accuracy, source):
+            if isinstance(db, Session):
+                _commit(db)
+            return IncidentMutation(incident, changed=False)
+        raise StaleGPSUpdateError("A newer incident location is already recorded")
+    validate_capture(recorded_at, source, timestamp, gps_stale_seconds)
     incident.latitude = payload.latitude
     incident.longitude = payload.longitude
     incident.gps_accuracy = payload.accuracy
+    incident.location_source = source or "LEGACY"
+    incident.location_recorded_at = recorded_at if source else None
     incident.updated_at = timestamp
     db.add(
         IncidentLocation(
@@ -502,9 +562,9 @@ def update_incident_location(
         _event(
             incident,
             event_type="VICTIM_LOCATION_UPDATED",
-            message="Victim GPS location updated",
+            message="Incident location updated",
             actor_user_id=user.id,
-            metadata={"recorded_at": recorded_at.isoformat(), "gps_accuracy": payload.accuracy},
+            metadata={"recorded_at": recorded_at.isoformat(), "gps_accuracy": payload.accuracy, "location_source": incident.location_source},
             now=timestamp,
         )
     )
@@ -513,7 +573,7 @@ def update_incident_location(
             incident,
             action="VICTIM_LOCATION_UPDATED",
             actor_user_id=user.id,
-            metadata={"recorded_at": recorded_at.isoformat(), "gps_accuracy": payload.accuracy},
+            metadata={"recorded_at": recorded_at.isoformat(), "gps_accuracy": payload.accuracy, "location_source": incident.location_source},
             now=timestamp,
         )
     )

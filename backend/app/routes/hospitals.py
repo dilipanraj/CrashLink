@@ -13,6 +13,7 @@ from ..schemas import SuccessEnvelope
 from ..schemas.hospitals import HospitalAvailabilityUpdate, PrealertCreate, PrealertStatusUpdate
 from ..services.hospital_service import (
     HospitalConflictError,
+    HospitalLocationRequired,
     HospitalForbiddenError,
     HospitalNotFoundError,
     create_prealert,
@@ -43,7 +44,7 @@ def _raise_service_error(exc: Exception) -> None:
         )
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail={"message": str(exc), "error_code": "HOSPITAL_CONFLICT"},
+        detail={"message": str(exc), "error_code": "LOCATION_REQUIRED" if isinstance(exc, HospitalLocationRequired) else "HOSPITAL_CONFLICT"},
     )
 
 

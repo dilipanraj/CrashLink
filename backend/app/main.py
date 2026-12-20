@@ -6,7 +6,6 @@ import logging
 from typing import Any
 
 from fastapi import FastAPI, Request
-from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from slowapi import Limiter
@@ -18,6 +17,8 @@ from starlette.middleware.cors import CORSMiddleware
 
 from .config import Settings, get_settings
 from .dependencies import get_current_user
+from .routes.analytics import create_analytics_router
+from .routes.devices import router as devices_router
 from .routes.admin import router as admin_router
 from .routes.alerts import router as alerts_router
 from .routes.contacts import router as contacts_router
@@ -101,7 +102,8 @@ async def _validation_exception_handler(
         content=_error_payload(
             "Request validation failed",
             "VALIDATION_ERROR",
-            jsonable_encoder(exc.errors()),
+            [{"loc": error["loc"], "type": error["type"]}
+             for error in exc.errors()],
         ),
     )
 
@@ -151,8 +153,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         CORSMiddleware,
         allow_origins=config.cors_origins_list,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
     )
     app.add_exception_handler(StarletteHTTPException, _http_exception_handler)
     app.add_exception_handler(RequestValidationError, _validation_exception_handler)
@@ -195,6 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     for router in (
         users_router,
         contacts_router,
+        devices_router,
         incidents_router,
         responders_router,
         hospitals_router,
@@ -227,6 +230,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             create_ambulance_router(get_current_user, publish_incident_event),
             prefix=api_prefix,
         )
+    app.include_router(create_analytics_router(get_current_user), prefix=api_prefix)
     # The WebSocket contract is intentionally outside the REST /api/v1 prefix.
     app.include_router(websocket_router)
     return app

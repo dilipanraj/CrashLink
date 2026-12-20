@@ -11,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     false,
+    text,
     func,
     true,
 )
@@ -45,6 +46,9 @@ class Incident(Base):
             "severity_level IN ('UNKNOWN', 'LOW', 'MEDIUM', 'HIGH', 'CRITICAL')",
             name="severity_level",
         ),
+        CheckConstraint("location_source IN ('GPS', 'MANUAL', 'UNAVAILABLE', 'LEGACY')", name="location_source"),
+        CheckConstraint("(latitude IS NULL) = (longitude IS NULL)", name="coordinate_pair"),
+        CheckConstraint("(location_source = 'UNAVAILABLE' AND latitude IS NULL AND gps_accuracy IS NULL AND location_recorded_at IS NULL) OR (location_source = 'LEGACY' AND latitude IS NOT NULL AND location_recorded_at IS NULL) OR (location_source IN ('GPS', 'MANUAL') AND latitude IS NOT NULL AND location_recorded_at IS NOT NULL AND isfinite(location_recorded_at) AND (location_source = 'GPS' OR gps_accuracy IS NULL))", name="location_consistency"),
         Index("ix_incidents_location", "latitude", "longitude"),
         CheckConstraint(
             "latitude BETWEEN -90 AND 90",
@@ -79,8 +83,8 @@ class Incident(Base):
     victim_user_id = mapped_column(UUID(as_uuid=True), ForeignKey("users.id"), index=True)
     incident_type = mapped_column(VARCHAR(30), nullable=False)
     source = mapped_column(VARCHAR(30), nullable=False)
-    latitude = mapped_column(DOUBLE_PRECISION, nullable=False)
-    longitude = mapped_column(DOUBLE_PRECISION, nullable=False)
+    latitude = mapped_column(DOUBLE_PRECISION)
+    longitude = mapped_column(DOUBLE_PRECISION)
     gps_accuracy = mapped_column(DOUBLE_PRECISION)
     location_name = mapped_column(VARCHAR(255))
     landmark = mapped_column(VARCHAR(255))
@@ -113,6 +117,9 @@ class Incident(Base):
         server_default=func.now(),
         onupdate=func.now(),
     )
+
+    location_source = mapped_column(VARCHAR(20), nullable=False, server_default=text("'LEGACY'"))
+    location_recorded_at = mapped_column(TIMESTAMP(timezone=True))
 
     reporter = relationship(
         "User",

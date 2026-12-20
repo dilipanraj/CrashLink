@@ -1,4 +1,4 @@
-"""Read-only catalog checks for the initial demo deployment. Run via python -m scripts.verify_schema."""
+"""Read-only catalog checks for the Phase 6B schema. Run via python -m scripts.verify_schema."""
 import sys
 from collections import Counter
 
@@ -16,8 +16,8 @@ ledger = 'crashlink_alembic_version'
 def verify(c):
     c.exec_driver_sql("SET TRANSACTION READ ONLY")
     ctx = MigrationContext.configure(c, opts=dict(version_table=ledger, version_table_schema='public'))
-    assert ctx.get_current_heads() == ('0001_crashlink',)
-    print('Revision 0001_crashlink verified')
+    assert ctx.get_current_heads() == ('0002_incident_location',)
+    print('Revision 0002_incident_location verified')
     names = list(tables) + [ledger]
 
     def query(sql):
@@ -52,7 +52,7 @@ def verify(c):
         actual = cols['public', name]
         assert [(col['name'],col['type'].compile(dialect=c.dialect),col['nullable']) for col in actual] == [
             (col.name,col.type.compile(dialect=c.dialect),col.nullable) for col in t.c], name
-    print('167 columns match names, types and nullability')
+    print('169 columns match names, types and nullability')
     rows = query("""select relname,conname,contype,pg_get_constraintdef(k.oid) from pg_constraint k
         join pg_class on conrelid=pg_class.oid where relnamespace='public'::regnamespace
         and relname=any(:names) and contype in ('p','u','f','c') and convalidated""")

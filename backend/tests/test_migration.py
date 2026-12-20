@@ -36,7 +36,8 @@ class MigrationTests(unittest.TestCase):
     def test_schema(self):
         self.assertIsNone(self.revision.down_revision)
         tables = Base.metadata.tables
-        self.assertEqual(sum(len(t.c) for t in tables.values()), 167)
+        self.assertEqual(sum(len(t.c) for t in tables.values()), 169)
+        self.assertEqual(sum(len(t.foreign_keys) for t in tables.values()), 23)
         creates = re.findall(r"CREATE TABLE (\w+) \(.*?\n\)", self.sql, re.S)
         self.assertEqual(tuple(creates), self.revision.module.TABLES)
         self.assertEqual(set(creates), set(tables))
@@ -45,7 +46,18 @@ class MigrationTests(unittest.TestCase):
             with self.subTest(table=name):
                 expected = str(CreateTable(table).compile(dialect=dialect)).strip()
                 actual = re.search(rf"CREATE TABLE {name} \(.*?\n\)", self.sql, re.S)[0]
-                self.assertEqual(definition(expected), definition(actual))
+                original = definition(expected)
+                if name == "incidents":
+                    # Reconstruct the original contract, not the expanded head.
+                    added = ("location_source ", "location_recorded_at ",
+                             "CONSTRAINT ck_incidents_location_",
+                             "CONSTRAINT ck_incidents_coordinate_pair ")
+                    original = sorted(
+                        line + (" NOT NULL" if line in {"latitude DOUBLE PRECISION",
+                                                       "longitude DOUBLE PRECISION"} else "")
+                        for line in original if not line.startswith(added)
+                    )
+                self.assertEqual(original, definition(actual))
                 for fk in table.foreign_keys:
                     if fk.column.table.schema == "auth":
                         self.assertEqual(fk.target_fullname, "auth.users.id")

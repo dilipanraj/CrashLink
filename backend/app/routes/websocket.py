@@ -11,6 +11,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from sqlalchemy import select
+from starlette.concurrency import run_in_threadpool
 
 from ..dependencies import get_db
 from ..models import Ambulance, AmbulanceDispatch, Hospital, HospitalPrealert, Incident, Responder, ResponderResponse, User
@@ -94,7 +95,7 @@ class ConnectionManager:
         return value
 
     def _filtered_event(self, subscription: _Subscription, event: dict[str, Any]) -> dict[str, Any]:
-        if subscription.role != UserRole.RESPONDER.value or subscription.exact_location_allowed:
+        if subscription.exact_location_allowed:
             return deepcopy(event)
         payload = deepcopy(event)
         if "data" in payload:
@@ -116,6 +117,10 @@ class ConnectionManager:
     async def publish(self, event: dict[str, Any]) -> None:
         incident_id = str(event.get("incident_id", ""))
         for subscription in tuple(self._subscriptions.get(incident_id, ())):
+            data = event.get("data") or {}
+            recipient = data.get("recipient_user_id")
+            if recipient and str(recipient) != subscription.user_id:
+                continue
             if (
                 subscription.role == UserRole.RESPONDER.value
                 and event.get("event") == "RESPONDER_ACCEPTED"
@@ -160,7 +165,7 @@ def _resolve_user(db, claims: dict[str, Any]) -> User:
 
 def _authorize_incident(db, user: User, incident_id: UUID) -> tuple[Incident, bool]:
     incident = db.scalar(select(Incident).where(Incident.id == incident_id))
-    if incident is None:
+    if incident is None or not incident.demo_mode:
         raise PermissionError("Incident unavailable")
     if user.role == UserRole.ADMIN.value or user.id in {incident.reported_by, incident.victim_user_id}:
         return incident, user.role != UserRole.RESPONDER.value
@@ -177,8 +182,10 @@ def _authorize_incident(db, user: User, incident_id: UUID) -> tuple[Incident, bo
             if responder is not None
             else None
         )
-        if response is not None:
-            return incident, response.status in {"ACCEPTED", "ON_MY_WAY", "ON_SCENE", "COMPLETED"}
+        if response is not None and response.status not in {"DECLINED", "CANCELLED"}:
+            return incident, incident.status == "ACTIVE" and response.status in {
+                "ACCEPTED", "ON_MY_WAY", "ON_SCENE", "NEED_MORE_HELP",
+            }
 
     if user.role == UserRole.AMBULANCE_DRIVER.value:
         dispatch = db.scalar(
@@ -187,10 +194,11 @@ def _authorize_incident(db, user: User, incident_id: UUID) -> tuple[Incident, bo
             .where(
                 AmbulanceDispatch.incident_id == incident.id,
                 Ambulance.driver_user_id == user.id,
-            )
+                AmbulanceDispatch.status.not_in(("DECLINED", "CANCELLED")),
+            ).limit(1)
         )
-        if dispatch is not None:
-            return incident, True
+        if dispatch is not None and dispatch.status not in {"DECLINED", "CANCELLED"}:
+            return incident, incident.status == "ACTIVE"
 
     if user.role == UserRole.HOSPITAL_STAFF.value:
         prealert = db.scalar(
@@ -199,9 +207,10 @@ def _authorize_incident(db, user: User, incident_id: UUID) -> tuple[Incident, bo
             .where(
                 HospitalPrealert.incident_id == incident.id,
                 Hospital.staff_user_id == user.id,
-            )
+                HospitalPrealert.status.not_in(("REJECTED", "CANCELLED")),
+            ).limit(1)
         )
-        if prealert is not None:
+        if prealert is not None and prealert.status not in {"REJECTED", "CANCELLED"}:
             return incident, False
 
     raise PermissionError("Incident subscription is not authorized")
@@ -211,82 +220,125 @@ async def _reject(websocket: WebSocket, code: int, message: str) -> None:
     await websocket.close(code=code, reason=message)
 
 
+def _session_access(claims, incident_id=None):
+    # The original JWT has already passed signature, issuer and audience checks.
+    expiry = claims.get("exp")
+    if expiry is not None and datetime.now(UTC).timestamp() >= float(expiry):
+        raise AuthenticationError("Session expired")
+    generator, db = _open_db()
+    try:
+        user = _resolve_user(db, claims)
+        exact = False
+        if incident_id is not None:
+            incident, exact = _authorize_incident(db, user, incident_id)
+            exact = exact and incident.status == "ACTIVE"
+        return user.role, str(user.id), exact
+    finally:
+        generator.close()
+
+
 @router.websocket("/incidents")
 async def incident_socket(websocket: WebSocket):
-    """Authenticate from the first message, then subscribe to one incident."""
+    """Authenticate and bind one incident using the Phase 6D protocol."""
 
+    settings = websocket.app.state.settings
+    origin = websocket.headers.get("origin")
+    if origin and origin not in settings.cors_origins_list:
+        await _reject(websocket, 4403, "Origin not allowed")
+        return
     await websocket.accept()
-    generator = None
-    incident_id: UUID | None = None
-    send = websocket.send_json
-    subscription = None
+    incident_id = None
+    subscribed = False
+    closed = False
     try:
-        try:
-            first = await asyncio.wait_for(websocket.receive_json(), timeout=10)
-        except (asyncio.TimeoutError, WebSocketDisconnect):
-            await _reject(websocket, 4401, "Authentication required")
-            return
+        first = await asyncio.wait_for(websocket.receive_json(), timeout=10)
         if not isinstance(first, dict) or first.get("type") not in {"auth", "authenticate"}:
-            await _reject(websocket, 4401, "First message must authenticate")
-            return
+            raise AuthenticationError("First message must authenticate")
         token = first.get("access_token") or first.get("token")
         if not isinstance(token, str) or not token:
-            await _reject(websocket, 4401, "Access token required in first message")
-            return
+            raise AuthenticationError("Missing token")
+        claims = await run_in_threadpool(verify_supabase_jwt, token, settings)
 
-        settings = getattr(websocket.app.state, "settings", None)
+        raw_incident = first.get("incident_id")
+        if raw_incident is None:
+            role, _, _ = await run_in_threadpool(_session_access, claims)
+            await websocket.send_json({"event": "AUTHENTICATED", "data": {"role": role}})
+            request = await asyncio.wait_for(websocket.receive_json(), timeout=10)
+            if not isinstance(request, dict) or request.get("type") != "subscribe":
+                await _reject(websocket, 4400, "Incident subscription required")
+                return
+            raw_incident = request.get("incident_id")
         try:
-            claims = verify_supabase_jwt(token, settings)
-            generator, db = _open_db()
-            user = _resolve_user(db, claims)
-            raw_incident_id = first.get("incident_id")
-            if raw_incident_id is None:
-                await websocket.send_json({"event": "AUTHENTICATED", "data": {"role": user.role}})
-                subscribe_message = await asyncio.wait_for(websocket.receive_json(), timeout=10)
-                if not isinstance(subscribe_message, dict) or subscribe_message.get("type") != "subscribe":
-                    await _reject(websocket, 4400, "Incident subscription required")
-                    return
-                raw_incident_id = subscribe_message.get("incident_id")
-            incident_id = UUID(str(raw_incident_id))
-            incident, exact_allowed = _authorize_incident(db, user, incident_id)
-        except (AuthConfigurationError, AuthenticationError):
-            await _reject(websocket, 4401, "Invalid authentication token")
-            return
-        except (PermissionError, ValueError):
-            await _reject(websocket, 4403, "Incident subscription is not authorized")
-            return
-        finally:
-            if generator is not None:
-                generator.close()
-                generator = None
+            incident_id = UUID(str(raw_incident))
+        except ValueError:
+            raise PermissionError("Invalid incident ID") from None
+        role, user_id, exact = await run_in_threadpool(_session_access, claims, incident_id)
 
-        subscription = websocket.app.state.subscribe_incident_event(
-            str(incident.id),
-            user.role,
-            send,
-            user_id=str(user.id),
-            exact_location_allowed=exact_allowed,
+        async def check_current_access():
+            current_role, current_id, may_see_exact = await run_in_threadpool(
+                _session_access, claims, incident_id
+            )
+            if current_id != user_id or current_role != role:
+                raise PermissionError("Incident privileges changed")
+            return may_see_exact
+
+        async def send(event):
+            nonlocal closed
+            if closed:
+                return
+            try:
+                may_see_exact = await check_current_access()
+            except (AuthenticationError, PermissionError) as exc:
+                closed = True
+                await _reject(websocket, 4401 if isinstance(exc, AuthenticationError) else 4403,
+                              "Subscription authorization changed")
+                return
+            data = event.get("data") or {}
+            if not may_see_exact:
+                event = {**event, "data": ConnectionManager._scrub_for_responder(data)}
+            await websocket.send_json(event)
+
+        await websocket.send_json({
+            "event": "AUTHENTICATED",
+            "data": {"incident_id": str(incident_id), "role": role},
+        })
+        websocket.app.state.subscribe_incident_event(
+            str(incident_id), role, send, user_id=user_id, exact_location_allowed=exact,
         )
-        await websocket.send_json(
-            {
-                "event": "AUTHENTICATED",
-                "data": {"incident_id": str(incident.id), "role": user.role},
-            }
-        )
-        while True:
-            message = await websocket.receive_json()
+        subscribed = True
+        while not closed:
+            expiry = claims.get("exp")
+            timeout = min(70, max(0, float(expiry) - datetime.now(UTC).timestamp())) if expiry else 70
+            try:
+                message = await asyncio.wait_for(websocket.receive_json(), timeout=timeout)
+            except asyncio.TimeoutError:
+                if expiry and datetime.now(UTC).timestamp() >= float(expiry):
+                    raise AuthenticationError("Session expired") from None
+                await _reject(websocket, 1012, "Connection idle")
+                return
+            if closed:
+                return
+            await check_current_access()
             if isinstance(message, dict) and message.get("type") == "ping":
                 await websocket.send_json({"event": "pong", "timestamp": datetime.now(UTC).isoformat()})
             elif isinstance(message, dict) and message.get("type") == "subscribe":
-                if str(message.get("incident_id")) != str(incident.id):
-                    await _reject(websocket, 4403, "Only the authorized incident may be subscribed")
-                    return
-                await websocket.send_json({"event": "SUBSCRIBED", "data": {"incident_id": str(incident.id)}})
+                if str(message.get("incident_id")) != str(incident_id):
+                    raise PermissionError("Changing incidents requires a new connection")
+                await websocket.send_json({"event": "SUBSCRIBED", "data": {"incident_id": str(incident_id)}})
             else:
                 await _reject(websocket, 4400, "Unsupported WebSocket message")
                 return
+    except (AuthConfigurationError, AuthenticationError):
+        if not closed:
+            await _reject(websocket, 4401, "Invalid or expired authentication")
+    except PermissionError:
+        if not closed:
+            await _reject(websocket, 4403, "Incident subscription is not authorized")
+    except (ValueError, asyncio.TimeoutError):
+        if not closed:
+            await _reject(websocket, 4400, "Invalid or incomplete WebSocket message")
     except WebSocketDisconnect:
-        return
+        pass
     finally:
-        if subscription is not None and incident_id is not None:
+        if subscribed:
             websocket.app.state.unsubscribe_incident_event(str(incident_id), send)

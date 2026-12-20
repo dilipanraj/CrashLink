@@ -18,6 +18,7 @@ from ..schemas.responders import (
     ResponderStatusUpdate,
 )
 from ..schemas.enums import UserRole
+from ..services.ambulance_service import confirmed_scene
 from ..services.incident_service import IncidentForbiddenError, IncidentNotFoundError, get_incident_for_user
 from ..services.responder_service import (
     ResponderConflictError,
@@ -27,7 +28,6 @@ from ..services.responder_service import (
     decline_invitation,
     escalate_invitation,
     get_my_responder,
-    invite_nearby_responders,
     list_invitations,
     response_to_view,
     set_availability,
@@ -53,7 +53,7 @@ def _raise_service_error(exc: Exception) -> None:
         )
     raise HTTPException(
         status_code=status.HTTP_409_CONFLICT,
-        detail={"message": str(exc), "error_code": "RESPONDER_CONFLICT"},
+        detail={"message": str(exc), "error_code": "LOCATION_REQUIRED" if str(exc) == "A confirmed incident location is required" else "RESPONDER_CONFLICT"},
     )
 
 
@@ -177,46 +177,23 @@ def my_invitations(
 
 @router.get("/responders/nearby", response_model=SuccessEnvelope)
 def nearby(
-    background_tasks: BackgroundTasks,
     incident_id: UUID = Query(...),
     current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
-    settings: Settings = Depends(get_app_settings),
-    publisher=Depends(get_event_publisher),
 ):
     incident = _incident_for_nearby(db, current_user, incident_id)
-    now = datetime.now(UTC)
-    radius = settings.responder_initial_radius_km
-    if db.scalar(
-        select(ResponderResponse.id).where(
-            ResponderResponse.incident_id == incident.id,
-            ResponderResponse.status == "NEED_MORE_HELP",
-        )
-    ) is not None:
-        radius = settings.responder_escalation_radius_km
-    try:
-        matches = invite_nearby_responders(
-            db,
-            incident,
-            radius_km=radius,
-            stale_seconds=settings.gps_stale_seconds,
-            now=now,
-        )
-    except ResponderConflictError as exc:
-        _raise_service_error(exc)
-    page = {
-        "items": [response_to_view(response, incident) for response, _distance in matches],
-        "total": len(matches),
-    }
-    for response, _distance in matches:
-        _schedule_event(
-            background_tasks,
-            publisher,
-            "RESPONDER_INVITED",
-            incident.id,
-            {"response_id": str(response.id)},
-        )
-    return {"success": True, "message": "Nearby responders returned", "data": page}
+    if not confirmed_scene(incident):
+        raise HTTPException(status_code=409, detail={
+            "message": "A confirmed incident location is required",
+            "error_code": "LOCATION_REQUIRED",
+        })
+    stmt = select(ResponderResponse).where(ResponderResponse.incident_id == incident.id)
+    if current_user.role == UserRole.RESPONDER.value:
+        stmt = stmt.join(Responder).where(Responder.user_id == current_user.id)
+    rows = db.scalars(stmt.order_by(ResponderResponse.invited_at, ResponderResponse.id)).all()
+    return {"success": True, "message": "Nearby responders returned", "data": {
+        "items": [response_to_view(row, incident) for row in rows], "total": len(rows),
+    }}
 
 
 @router.post("/responder-responses/{response_id}/accept", response_model=SuccessEnvelope)

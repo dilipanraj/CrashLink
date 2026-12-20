@@ -68,7 +68,7 @@ class ResponderInvitationRead(APIModel):
     incident_id: str
     incident_type: IncidentType
     urgency_level: SeverityLevel
-    location: BlurredResponderLocation
+    location: BlurredResponderLocation | None
     exact_location: ExactResponderLocation | None = None
     status: ResponderResponseStatus
     assigned_role: ResponderAssignedRole | None = None

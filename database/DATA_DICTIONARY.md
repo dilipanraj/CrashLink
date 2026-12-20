@@ -20,7 +20,7 @@ SQLAlchemy models and Alembic migrations are authoritative; keep schema.sql, see
 | `created_at` | TIMESTAMPTZ |
 | `updated_at` | TIMESTAMPTZ |
 
-The 16 application tables contain 167 columns and 23 foreign keys including the external reference to `auth.users(id)`. This reference uses ON DELETE RESTRICT and is DEFERRABLE INITIALLY IMMEDIATE. Supabase owns the identity and its UUID. A profile cannot survive commit without a matching identity.
+The 16 application tables contain 169 columns at proposed revision `0002_incident_location` (167 at `0001_crashlink`) and 23 foreign keys including the external reference to `auth.users(id)`. This reference uses ON DELETE RESTRICT and is DEFERRABLE INITIALLY IMMEDIATE. Supabase owns the identity and its UUID. A profile cannot survive commit without a matching identity.
 
 Roles: VICTIM, RESPONDER, AMBULANCE_DRIVER, HOSPITAL_STAFF, ADMIN. Public sign-up creates only VICTIM; never accept privilege from client metadata. A victim may report as a witness.
 
@@ -60,8 +60,8 @@ Roles: VICTIM, RESPONDER, AMBULANCE_DRIVER, HOSPITAL_STAFF, ADMIN. Public sign-u
 | `victim_user_id` | UUID nullable FK users |
 | `incident_type` | VARCHAR(30) |
 | `source` | VARCHAR(30) |
-| `latitude` | DOUBLE PRECISION |
-| `longitude` | DOUBLE PRECISION |
+| `latitude` | DOUBLE PRECISION nullable |
+| `longitude` | DOUBLE PRECISION nullable |
 | `gps_accuracy` | DOUBLE PRECISION nullable |
 | `location_name` | VARCHAR(255) nullable |
 | `landmark` | VARCHAR(255) nullable |
@@ -80,6 +80,10 @@ Roles: VICTIM, RESPONDER, AMBULANCE_DRIVER, HOSPITAL_STAFF, ADMIN. Public sign-u
 | `resolved_at` | TIMESTAMPTZ nullable |
 | `created_at` | TIMESTAMPTZ |
 | `updated_at` | TIMESTAMPTZ |
+| `location_source` | VARCHAR(20) |
+| `location_recorded_at` | TIMESTAMPTZ nullable |
+
+Coordinates must be paired. GPS requires a fix timestamp and permits measured accuracy. MANUAL requires explicit confirmation time and no accuracy. UNAVAILABLE has no coordinates, time or accuracy. LEGACY preserves previous coordinates and accuracy without inferring capture time. Its transitional database default is not a permitted API input.
 
 Source: MANUAL_SOS, SIMULATED_CRASH, WITNESS_REPORT. Type: ROAD_ACCIDENT, MEDICAL_EMERGENCY, OTHER_EMERGENCY. Status: POSSIBLE_CRASH, ACTIVE, CANCELLED, RESOLVED. Severity: UNKNOWN, LOW, MEDIUM, HIGH, CRITICAL. Score 0–100 is advisory urgency only. UI may derive richer rescue stage from child records; do not add competing incident status enums.
 

@@ -6,7 +6,8 @@ from uuid import UUID
 from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
-from ..dependencies import get_current_user, get_db, get_event_publisher
+from ..config import Settings
+from ..dependencies import get_app_settings, get_current_user, get_db, get_event_publisher
 from ..models import User
 from ..schemas import (
     AdminIncidentStatusUpdate,
@@ -23,7 +24,10 @@ from ..services.admin_service import (
     overview,
     verify_responder,
 )
-from ..services.incident_service import IncidentNotFoundError
+from ..services.incident_service import IncidentNotFoundError, get_incident_for_user
+from ..services.ambulance_service import confirmed_scene
+from ..services.matching import match_and_publish
+from ..services.ai_service import run_assessment
 
 
 router = APIRouter(tags=["admin"])
@@ -122,9 +126,12 @@ def incident_status_override(
     background_tasks: BackgroundTasks,
     current_user: User = Depends(require_admin),
     db: Session = Depends(get_db),
+    settings: Settings = Depends(get_app_settings),
     publisher=Depends(get_event_publisher),
 ):
     try:
+        incident = get_incident_for_user(db, current_user, incident_id, lock=True)
+        previous_status = incident.status
         data = override_incident_status(
             db,
             current_user,
@@ -135,13 +142,18 @@ def incident_status_override(
         )
     except (AdminConflictError, AdminForbiddenError, AdminNotFoundError, IncidentNotFoundError) as exc:
         _raise_service_error(exc)
-    if data.status.value in {"ACTIVE", "CANCELLED", "RESOLVED"}:
+    if previous_status != data.status.value:
         event = {
             "ACTIVE": "INCIDENT_CONFIRMED",
             "CANCELLED": "INCIDENT_CANCELLED",
             "RESOLVED": "INCIDENT_RESOLVED",
         }[data.status.value]
         _schedule_event(background_tasks, publisher, event, incident_id, {"admin_override": True})
+    if data.status.value == "ACTIVE":
+        if confirmed_scene(incident):
+            background_tasks.add_task(match_and_publish, incident.id, settings, publisher)
+        if previous_status != "ACTIVE":
+            background_tasks.add_task(run_assessment, incident.id, incident.reported_by, publisher)
     return {"success": True, "message": "Incident status overridden", "data": data}
 
 

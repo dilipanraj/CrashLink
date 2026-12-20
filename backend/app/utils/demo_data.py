@@ -93,7 +93,7 @@ def build(identities):
         completed = pickup + timedelta(minutes=rng.randint(7, 26))
         resolved = completed + timedelta(minutes=2)
         severity, score = rng.choice([("LOW", 20), ("MEDIUM", 45), ("HIGH", 70), ("CRITICAL", 95)])
-        incident = add("incidents", i, incident_code=f"CL-DEMO-V3-{i+1:03}",
+        incident = add("incidents", i, location_source="LEGACY", incident_code=f"CL-DEMO-V3-{i+1:03}",
                        idempotency_key=f"{VERSION}-incident-{i+1}", reported_by=victim,
                        victim_user_id=None if witness else victim, source=source,
                        incident_type="ROAD_ACCIDENT", location_name=place,

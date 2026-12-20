@@ -1,10 +1,9 @@
 """Hospital availability and prealert schemas."""
 
 from datetime import datetime
-from typing import Any
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, model_validator, field_validator
 
 from .common import APIModel, normalize_optional_uuid, normalize_optional_utc
 from .enums import HospitalCapability, HospitalPrealertStatus
@@ -70,6 +69,19 @@ class PrealertCreate(APIModel):
 class PrealertStatusUpdate(APIModel):
     status: HospitalPrealertStatus
     rejection_reason: str | None = Field(default=None, max_length=1000)
+
+    @model_validator(mode="after")
+    def rejection_shape(self):
+        if self.status not in {HospitalPrealertStatus.ACCEPTED, HospitalPrealertStatus.REJECTED,
+                               HospitalPrealertStatus.PATIENT_ARRIVED}:
+            raise ValueError("Unsupported hospital transition")
+        if self.status == HospitalPrealertStatus.REJECTED:
+            if not self.rejection_reason:
+                raise ValueError("A nonblank rejection reason is required")
+        elif self.rejection_reason is not None:
+            raise ValueError("Only a rejection can include a reason")
+        return self
+
 
 
 class PrealertRead(APIModel):
