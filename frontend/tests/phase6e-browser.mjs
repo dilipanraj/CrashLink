@@ -7,6 +7,7 @@ const {
   PHASE6E_UI: ui,
   PHASE6E_API: api,
   PHASE6E_MAPS: maps,
+  PHASE6E_SCENARIO: scenario,
   PHASE6E_PLAYWRIGHT: modulePath,
 } = process.env
 for (const base of [ui, api]) assert.equal(new URL(base).hostname, '127.0.0.1')
@@ -198,11 +199,89 @@ async function checkMaps() {
   )
 }
 
+async function checkCutover() {
+  const [manual, gps, responder, driver, admin] = await Promise.all([
+    role('victim1', '/victim', false),
+    role('victim2', '/victim'),
+    role('responder1', '/responder'),
+    role('driver1', '/ambulance'),
+    role('admin1', '/admin'),
+  ])
+  const v = manual.page,
+    g = gps.page,
+    r = responder.page,
+    d = driver.page,
+    a = admin.page
+  await reply(r, 'PATCH', '/responders/me/availability', () =>
+    button(r, 'Go available').click(),
+  )
+  await reply(r, 'PATCH', '/responders/me/location', () =>
+    button(r, 'Share foreground GPS').click(),
+  )
+  await reply(d, 'PATCH', '/ambulances/me/availability', () =>
+    button(d, 'Go available').click(),
+  )
+  await reply(d, 'PATCH', '/ambulances/me/location', () =>
+    button(d, 'Share foreground GPS').click(),
+  )
+
+  for (const [victim, expectedSource] of [
+    [v, 'MANUAL'],
+    [g, 'GPS'],
+  ]) {
+    step =
+      expectedSource + ' SOS, matching, and reservation with both flags off'
+    await button(victim, /Use current GPS/).click()
+    if (expectedSource === 'MANUAL') {
+      await text(victim, /Permission denied/).waitFor()
+      assert.equal(await button(victim, 'SOS').isDisabled(), true)
+      await victim.locator('.leaflet-container').click()
+      await button(victim, /^Confirm pin/).click()
+    } else {
+      await text(victim, /GPS confirmed by browser/).waitFor()
+    }
+
+    const report = await reply(victim, 'POST', '/incidents', () =>
+      button(victim, 'SOS').click(),
+    )
+    assert.equal(report.request.location_source, expectedSource)
+    assert.equal(report.data.location_source, expectedSource)
+    assert.ok(Number.isFinite(Date.parse(report.request.recorded_at)))
+    assert.equal(
+      Date.parse(report.data.recorded_at),
+      Date.parse(report.request.recorded_at),
+    )
+    if (expectedSource === 'GPS') assert.equal(report.request.gps_accuracy, 17)
+
+    await r.reload()
+    await text(r, /Within roughly 200 m/).waitFor()
+    await r.getByRole('checkbox').check()
+    const accepted = await reply(r, 'POST', '/accept', () =>
+      button(r, 'Accept').click(),
+    )
+    assert.equal(accepted.data.incident_id, report.data.id)
+    await a.reload()
+    await button(a, report.data.incident_code).click()
+    const reservation = await reply(a, 'POST', '/ambulances/dispatch', () =>
+      button(a, 'Request dispatch').click(),
+    )
+    assert.equal(reservation.data.incident_id, report.data.id)
+
+    await reply(a, 'POST', '/incidents/' + report.data.id + '/cancel', () =>
+      button(a, 'Cancel incident').click(),
+    )
+    log(step)
+  }
+}
+
 let step = 'boot'
 try {
   if (maps) {
     step = 'Google Maps rendering and modes'
     await checkMaps()
+  } else if (scenario === 'cutover') {
+    step = 'cutover setup with both flags off'
+    await checkCutover()
   } else {
     step = 'five local accounts and role guards'
     const [victim, responder, driver, hospital, admin] = await Promise.all([

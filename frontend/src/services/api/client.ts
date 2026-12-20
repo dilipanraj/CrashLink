@@ -114,14 +114,9 @@ export function createApi(
     timeline: (key: string) =>
       list<Timeline>('/incidents/' + id(key) + '/timeline'),
     create: async (payload: IncidentInput) => {
-      const { location_source, recorded_at, ...legacy } = payload
-      if (!locationV2() && location_source === 'UNAVAILABLE')
+      if (!locationV2() && payload.location_source === 'UNAVAILABLE')
         throw Error('A confirmed location is required on this backend.')
-      return request<Incident>(
-        '/incidents',
-        'POST',
-        locationV2() ? { ...legacy, location_source, recorded_at } : legacy,
-      )
+      return request<Incident>('/incidents', 'POST', payload)
     },
     alerts: (key: string, offset = 0) =>
       request<Page<AlertRecord>>(
@@ -137,12 +132,8 @@ export function createApi(
       }),
     transition: (key: string, action: 'cancel' | 'confirm' | 'resolve') =>
       request<Incident>('/incidents/' + id(key) + '/' + action, 'POST'),
-    track: (key: string, { location_source, ...fix }: ConfirmedFix) =>
-      request<Incident>(
-        '/incidents/' + id(key) + '/location',
-        'PATCH',
-        locationV2() ? { ...fix, location_source } : fix,
-      ),
+    track: (key: string, fix: ConfirmedFix) =>
+      request<Incident>('/incidents/' + id(key) + '/location', 'PATCH', fix),
     assessment: (key: string) =>
       request<AIAssessment>('/incidents/' + id(key) + '/ai-assessment'),
     assess: (key: string) =>

@@ -667,6 +667,31 @@ it('guards unavailable submissions at the transport boundary while disabled', as
   expect(calls).toHaveLength(0)
 })
 
+it.each(['GPS', 'MANUAL'] as const)(
+  'sends confirmed %s provenance on create and recovery with unknown-location submissions disabled',
+  async (location_source) => {
+    const calls = adapter(() => ({}))
+    const api = createApi('fixture', new AbortController().signal)
+    const fix = {
+      location_source,
+      latitude: 13.04,
+      longitude: 80.2,
+      recorded_at: new Date().toISOString(),
+    }
+    const body = {
+      ...fix,
+      incident_type: 'ROAD_ACCIDENT' as const,
+      source: 'MANUAL_SOS' as const,
+      demo_mode: true as const,
+      idempotency_key: id,
+    }
+    await api.create(body)
+    await api.track(id, fix)
+    expect(JSON.parse(calls[0].data)).toEqual(body)
+    expect(JSON.parse(calls[1].data)).toEqual(fix)
+  },
+)
+
 it('adapts actual responder wire fields and sends the backend response UUID on acceptance', async () => {
   const responseId = '00000000-0000-4000-8000-000000000002'
   const wire: InvitationWire = {

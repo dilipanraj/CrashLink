@@ -74,7 +74,7 @@ def install_auth_fixture(app):
         return Response(status_code=204)
 
 
-@pytest.mark.parametrize("scenario", ["workflow", "maps"])
+@pytest.mark.parametrize("scenario", ["workflow", "maps", "cutover"])
 def test_browser_end_to_end(seeded, monkeypatch, tmp_path, scenario):  # noqa: F811
     playwright = os.getenv("CRASHLINK_PLAYWRIGHT_MODULE")
     if not playwright:
@@ -115,7 +115,7 @@ def test_browser_end_to_end(seeded, monkeypatch, tmp_path, scenario):  # noqa: F
             supabase_jwt_issuer=ISSUER,
             supabase_jwt_audience=AUDIENCE,
             supabase_jwt_secret=SIGNING_FIXTURE,
-            allow_unknown_incident_location=True,
+            allow_unknown_incident_location=scenario != "cutover",
             rate_limit_default="1000/minute",
             frontend_url=frontend_url,
         )
@@ -138,7 +138,7 @@ def test_browser_end_to_end(seeded, monkeypatch, tmp_path, scenario):  # noqa: F
             "VITE_SUPABASE_ANON_KEY": "local-synthetic-anon-fixture",
             "VITE_DEMO_MODE": "true",
             "VITE_UI_PREVIEW": "false",
-            "VITE_INCIDENT_LOCATION_V2": "true",
+            "VITE_INCIDENT_LOCATION_V2": "false" if scenario == "cutover" else "true",
             "VITE_GOOGLE_MAPS_API_KEY": maps_key or "",
         }
         try:
@@ -152,6 +152,8 @@ def test_browser_end_to_end(seeded, monkeypatch, tmp_path, scenario):  # noqa: F
                         "--port",
                         str(vite_port),
                         "--strictPort",
+                        # The manual Phase 6F server may be using this checkout.
+                        "--bypass-lock",
                     ],
                     cwd=frontend,
                     env=env,
@@ -168,6 +170,7 @@ def test_browser_end_to_end(seeded, monkeypatch, tmp_path, scenario):  # noqa: F
                         "PHASE6E_API": api_url,
                         "PHASE6E_MAPS": "1" if env["VITE_GOOGLE_MAPS_API_KEY"] else "",
                         "PHASE6E_PLAYWRIGHT": playwright,
+                        "PHASE6E_SCENARIO": scenario,
                     },
                     capture_output=True,
                     text=True,
