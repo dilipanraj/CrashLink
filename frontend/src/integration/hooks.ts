@@ -1,6 +1,6 @@
 import { useMutation, useQueryClient, useQuery } from '@tanstack/react-query'
 import { useAccount } from './session'
-import type { Location } from '../services/api/types'
+import { useEffect, useState } from 'react'
 
 export function useRead<T>(
   key: unknown[],
@@ -23,28 +23,16 @@ export function useHistory(offset: number) {
   const { api } = useAccount()
   return useRead(['incidents', offset], () => api.incidents(offset))
 }
-export function gps(): Promise<Location> {
-  return new Promise((resolve, reject) => {
-    if (!navigator.geolocation) return reject(Error('GPS unavailable'))
-    navigator.geolocation.getCurrentPosition(
-      ({ coords: { latitude, longitude, accuracy }, timestamp }) => {
-        if (
-          !Number.isFinite(latitude + longitude + accuracy) ||
-          Math.abs(latitude) > 90 ||
-          Math.abs(longitude) > 180 ||
-          accuracy < 0 ||
-          Date.now() - timestamp > 60000
-        )
-          return reject(Error('Invalid fix'))
-        resolve({
-          latitude,
-          longitude,
-          accuracy,
-          location_updated_at: new Date(timestamp).toISOString(),
-        })
-      },
-      () => reject(Error('GPS permission denied or unavailable')),
-      { enableHighAccuracy: true, maximumAge: 0, timeout: 8000 },
-    )
-  })
+
+export function useStale(stamp?: string) {
+  const [now, tick] = useState(Date.now)
+  useEffect(() => {
+    if (!stamp) return
+    const timer = setInterval(() => tick(Date.now()), 1000)
+    return () => clearInterval(timer)
+  }, [stamp])
+  return (
+    !!stamp &&
+    (!Number.isFinite(Date.parse(stamp)) || now - Date.parse(stamp) > 60000)
+  )
 }

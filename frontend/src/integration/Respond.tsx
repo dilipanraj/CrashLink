@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useAccount } from './session'
-import { useRead, useAction } from './hooks'
+import { useRead, useAction, useStale } from './hooks'
 import { Action, Feedback, Share, MapPanel, Tracking } from './Common'
 import type {
   Availability,
@@ -22,6 +22,7 @@ function Driver() {
   const q = useRead(['unit'], api.unit)
   const dispatches = useRead(['dispatches'], api.dispatches)
   const u = q.data
+  const expired = useStale(u?.location_updated_at)
   const job = useAction()
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -47,7 +48,7 @@ function Driver() {
             {u.status !== 'OFFLINE' && (
               <>
                 <Share send={(loc) => api.position('ambulances', loc)} />
-                {u.stale && (
+                {(u.stale || expired) && (
                   <p role="alert">Missing or stale GPS. Share a current fix.</p>
                 )}
               </>

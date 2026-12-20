@@ -2,7 +2,9 @@ import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
 import { useAccount } from './session'
 import { Action, Advisory, Feedback, MapPanel, Share, Tracking } from './Common'
-import { useAction, useHistory, useRead, gps } from './hooks'
+import { useAction, useHistory, useRead, useStale } from './hooks'
+import { gps } from './location'
+import { FixDetails } from './MapPanel'
 import type { IncidentInput, Point, Source } from '../services/api/types'
 
 function IncidentView({ id }: { id: string }) {
@@ -116,6 +118,7 @@ function Report({ witness }: { witness: boolean }) {
   const [fix, setFix] = useState<
     Point & { accuracy?: number; location_updated_at?: string }
   >()
+  const expired = useStale(fix?.location_updated_at)
   const [note, setNote] = useState('')
   const [description, describe] = useState('')
   const [count, setCount] = useState('')
@@ -126,6 +129,19 @@ function Report({ witness }: { witness: boolean }) {
   const action = useAction()
   function submit(payload: IncidentInput) {
     if (lock.current) return
+    if (
+      countdown &&
+      fix?.location_updated_at &&
+      Date.now() - Date.parse(fix.location_updated_at) > 60000
+    ) {
+      start(false)
+      setPending(undefined)
+      setFix(undefined)
+      setNote(
+        'Location expired during simulation. Refresh GPS or select a pin.',
+      )
+      return
+    }
     lock.current = true
     start(false)
     action.mutate(
@@ -210,6 +226,7 @@ function Report({ witness }: { witness: boolean }) {
         <>
           <p>Demo only · No emergency services will be contacted.</p>
           <button
+            disabled={note === 'Locating…'}
             onClick={async () => {
               const attempt = ++request.current
               setFix(undefined)
@@ -219,24 +236,55 @@ function Report({ witness }: { witness: boolean }) {
                 if (attempt !== request.current) return
                 setFix(loc)
                 pick(undefined)
-                setNote('GPS confirmed ±' + Math.round(loc.accuracy) + ' m')
-              } catch {
+                setNote('GPS confirmed by browser')
+              } catch (error) {
                 if (attempt !== request.current) return
-                setNote('GPS unavailable. Choose and confirm a pin.')
+                setNote((error as Error).message + ' Choose and confirm a pin.')
               }
             }}
           >
-            Use current GPS
+            <span>Use current GPS</span> · Locate Me
           </button>
           <p role="status">
             {note || 'No confirmed location. Tap the map to place a pin.'}
           </p>
+          {fix?.location_updated_at && (
+            <FixDetails
+              fix={{ ...fix, location_updated_at: fix.location_updated_at }}
+            />
+          )}
+          {expired && (
+            <p role="alert">Stale GPS. Locate again or confirm a manual pin.</p>
+          )}
+          {fix && !expired && (
+            <div className="item">
+              <h3>Emergency message preview · demo only</h3>
+              <p>
+                Assistance requested at {fix.latitude}, {fix.longitude}.{' '}
+                {fix.location_updated_at
+                  ? 'Device location'
+                  : 'Manually selected · accuracy unavailable'}
+              </p>
+              <a
+                target="_blank"
+                rel="noopener noreferrer"
+                href={
+                  'https://www.google.com/maps/search/?api=1&query=' +
+                  encodeURIComponent(fix.latitude + ',' + fix.longitude)
+                }
+              >
+                View confirmed location on Google Maps
+              </a>
+              <p>Preview only. No message sent.</p>
+            </div>
+          )}
           <MapPanel
             pins={
               pin || fix
                 ? [
                     {
                       ...(pin || fix!),
+                      kind: fix?.location_updated_at ? 'user' : undefined,
                       label: pin ? 'Selected pin' : 'Confirmed',
                     },
                   ]
@@ -284,6 +332,7 @@ function Report({ witness }: { witness: boolean }) {
               <button
                 disabled={
                   !fix ||
+                  expired ||
                   !description.trim() ||
                   (!!count && (!Number.isInteger(+count) || +count < 1))
                 }
@@ -296,12 +345,15 @@ function Report({ witness }: { witness: boolean }) {
             <div className="row">
               <button
                 className="danger !px-10 !py-6 !text-2xl"
-                disabled={!fix}
+                disabled={!fix || expired}
                 onClick={() => begin('MANUAL_SOS')}
               >
                 SOS
               </button>
-              <button disabled={!fix} onClick={() => begin('SIMULATED_CRASH')}>
+              <button
+                disabled={!fix || expired}
+                onClick={() => begin('SIMULATED_CRASH')}
+              >
                 Simulate crash · 15s
               </button>
             </div>

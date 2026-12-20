@@ -8,9 +8,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
-import { MapContainer, TileLayer } from 'react-leaflet'
-import { latLngBounds } from 'leaflet'
-import { HeatmapLayer } from '../components/MapView'
+import { MapPanel } from './MapPanel'
 import { useAccount } from './session'
 import { useRead } from './hooks'
 import { Feedback } from './Common'
@@ -124,19 +122,12 @@ function Results({ filters }: { filters: Filters }) {
         <section className="panel">
           <h2>Accident hotspots · {points.length} cells</h2>
           {points.length ? (
-            <MapContainer
-              className="h-72 rounded-xl"
-              bounds={latLngBounds(
-                points.map((p) => [p.latitude, p.longitude]),
-              )}
-              boundsOptions={{ padding: [28, 28], maxZoom: 13 }}
-            >
-              <TileLayer
-                url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-                attribution="© OpenStreetMap contributors"
-              />
-              <HeatmapLayer hotspots={points} />
-            </MapContainer>
+            <MapPanel
+              pins={points.map((p) => ({
+                ...p,
+                label: p.count + ' incidents',
+              }))}
+            />
           ) : (
             <p>No mapped incidents</p>
           )}

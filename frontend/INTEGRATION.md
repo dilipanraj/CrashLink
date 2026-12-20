@@ -12,3 +12,21 @@ Use Node 24 and npm ci in frontend. Run npm run dev from this worktree. Set the 
 - Test one browser session per demo role. Check revoked access, expired login, denied GPS, simulated cancellation, staff arrival before completion, no available driver, and analytics filters. Keep map pins fictional for the demo. Leaflet uses online OpenStreetMap tiles. The heatmap summarizes observed counts and cannot forecast road safety.
 
 Run npm run typecheck, npm run lint, npm test and npm run build. Vitest uses synthetic responses. A passing build alone cannot establish live integration.
+
+## Optional Google Maps
+
+Leaflet works without a key. Integrated portals load Google Maps JavaScript API only when configured and a map opens. Roadmap, satellite and hybrid use the official JavaScript loader and advanced markers with Google's demo map ID. Leaflet remains selectable and handles loader, timeout and authentication failures. Analytics uses count-weighted Google circles or the original Leaflet heat layer. Chennai is a viewport only.
+
+1. Use an authorized Google Cloud project with existing approved billing. If none is available, leave the variable blank and use Leaflet. Map loads can incur charges. Do not enable billing for this demo.
+2. In Google Cloud Console, open APIs & Services → Library and enable Maps JavaScript API if authorized. In Credentials select Create credentials → API key and create a browser-only key.
+3. Choose Websites under Application restrictions. Allow only the real development origin and port, e.g. `http://localhost:5173/*`. Add `http://127.0.0.1:5173/*` only if used. Choose Restrict key under API restrictions, select Maps JavaScript API only, save and review quotas. Use separate keys for deployed origins.
+4. Set VITE_GOOGLE_MAPS_API_KEY in frontend/.env.local (Git ignored), alongside existing settings. Restart Vite. Browser keys are visible to visitors. Never use a server credential. Remove the variable and restart for Leaflet.
+5. Use localhost or HTTPS for geolocation. Use fictional locations only. Opening a preview link shares the selected location with Google. No message is sent by the preview.
+
+Accuracy is an estimate in metres from the device. Manual pins have no measured accuracy. Foreground sharing pauses while hidden and sends fresh fixes at most once per eight seconds. A stationary device may not produce new fixes. Observe server stale flags and the 60-second freshness window. Only ambulance updates support location_updated_at in the published contract. SOS uses gps_accuracy and incident tracking uses accuracy. Their capture times remain local until the API defines a field.
+
+[Google loader documentation](https://developers.google.com/maps/documentation/javascript/load-maps-js-api) · [Google key restrictions](https://developers.google.com/maps/api-security-best-practices)
+
+### Verification limits
+
+The Chrome smoke test used simulated coordinates and blocked external page requests. Automated tests used a mocked Google Maps loader for mode switching and authorization failure. Live Google Maps rendering, physical-device GPS accuracy and emergency message delivery remain unverified. The emergency link is a preview only.

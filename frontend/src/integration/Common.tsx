@@ -1,16 +1,10 @@
 import { useState, useEffect, useRef } from 'react'
-import {
-  MapContainer,
-  TileLayer,
-  CircleMarker,
-  Popup,
-  useMap,
-  useMapEvents,
-} from 'react-leaflet'
-import { latLngBounds } from 'leaflet'
-import type { Point, Location, Language } from '../services/api/types'
+import { MapPanel, type Pin } from './MapPanel'
+export { MapPanel }
+import { watchForeground } from './location'
+import type { Location, Language } from '../services/api/types'
 import { useAccount } from './session'
-import { useAction, useRead, gps } from './hooks'
+import { useAction, useRead, useStale } from './hooks'
 import { isAxiosError } from 'axios'
 
 export function Feedback({
@@ -61,60 +55,6 @@ export function Action({
     </span>
   )
 }
-type Pin = Point & { label: string; weight?: number }
-function Fit({ pins, pick }: { pins: Pin[]; pick?: (p: Point) => void }) {
-  const map = useMap()
-  useMapEvents({
-    click: (e) => pick?.({ latitude: e.latlng.lat, longitude: e.latlng.lng }),
-  })
-  const bounds = JSON.stringify(pins.map((p) => [p.latitude, p.longitude]))
-  useEffect(() => {
-    if (bounds !== '[]')
-      map.fitBounds(latLngBounds(JSON.parse(bounds)), {
-        padding: [30, 30],
-        maxZoom: 15,
-      })
-  }, [bounds, map])
-  return null
-}
-export function MapPanel({
-  pins,
-  pick,
-}: {
-  pins: Pin[]
-  pick?: (p: Point) => void
-}) {
-  const valid = pins.filter(
-    (p) =>
-      Number.isFinite(p.latitude) &&
-      Number.isFinite(p.longitude) &&
-      Math.abs(p.latitude) <= 90 &&
-      Math.abs(p.longitude) <= 180,
-  )
-  if (!valid.length && !pick) return null
-  return (
-    <MapContainer className="h-80 rounded-xl" center={[13.04, 80.2]} zoom={11}>
-      <TileLayer
-        attribution="© OpenStreetMap contributors"
-        url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
-      />
-      <Fit pins={valid} pick={pick} />
-      {valid.map((p, i) => (
-        <CircleMarker
-          key={i}
-          center={[p.latitude, p.longitude]}
-          radius={p.weight ? Math.min(35, 5 + 4 * Math.sqrt(p.weight)) : 9}
-          pathOptions={{
-            color: p.weight || i === 0 ? '#dc2626' : '#2563eb',
-            fillOpacity: 0.55,
-          }}
-        >
-          <Popup>{p.label}</Popup>
-        </CircleMarker>
-      ))}
-    </MapContainer>
-  )
-}
 export function Share({ send }: { send: (loc: Location) => Promise<unknown> }) {
   const [on, set] = useState(false)
   const [note, noteSet] = useState('')
@@ -124,38 +64,24 @@ export function Share({ send }: { send: (loc: Location) => Promise<unknown> }) {
   }, [send])
   useEffect(() => {
     if (!on) return
-    let stopped = false,
-      busy = false
-    async function tick() {
-      if (stopped || busy || document.visibilityState === 'hidden') return
-      busy = true
-      try {
-        const fix = await gps()
-        if (stopped || document.hidden) return
-        await callback.current(fix)
-        if (!stopped) noteSet('Last shared ' + new Date().toLocaleTimeString())
-      } catch {
-        if (!stopped) {
-          noteSet('Location not shared. Check GPS permission and connection.')
-          set(false)
-        }
-      } finally {
-        busy = false
-      }
-    }
-    void tick()
-    const timer = setInterval(tick, 8000)
-    return () => {
-      stopped = true
-      clearInterval(timer)
-    }
+    return watchForeground(
+      (loc) => callback.current(loc),
+      noteSet,
+      () => set(false),
+    )
   }, [on])
   return (
     <div className="row">
-      <button onClick={() => set(!on)}>
+      <button
+        onClick={() => {
+          noteSet('')
+          set(!on)
+        }}
+      >
         {on ? 'Stop sharing' : 'Share foreground GPS'}
       </button>
-      <small>{note}</small>
+      <small role="status">{note}</small>
+      <small>Only while this page is open and visible.</small>
     </div>
   )
 }
@@ -212,12 +138,18 @@ export function Tracking({
   const { api } = useAccount()
   const query = useRead(['tracking', id], () => api.detail(id))
   const d = query.data
+  const expired = useStale(d?.location_updated_at)
   const pins: Pin[] = []
   if (d?.incident_location)
     pins.push({ ...d.incident_location, label: 'Incident' })
-  if (d?.ambulance_location && !d.stale)
-    pins.push({ ...d.ambulance_location, label: 'Ambulance' })
-  if (d?.destination) pins.push({ ...d.destination, label: d.destination.name })
+  if (d?.ambulance_location && !d.stale && !expired)
+    pins.push({
+      ...d.ambulance_location,
+      label: 'Ambulance',
+      kind: 'ambulance',
+    })
+  if (d?.destination)
+    pins.push({ ...d.destination, label: d.destination.name, kind: 'hospital' })
   return (
     <section className="item">
       <Feedback state={query} />
@@ -230,7 +162,9 @@ export function Tracking({
               · {d.estimated_distance_km} km straight-line
             </p>
           )}
-          {d.stale && <p role="alert">Stale GPS · tracking paused</p>}
+          {(d.stale || expired) && (
+            <p role="alert">Stale GPS · tracking paused</p>
+          )}
           {d.location_updated_at && (
             <p>
               Last fix {new Date(d.location_updated_at).toLocaleTimeString()}

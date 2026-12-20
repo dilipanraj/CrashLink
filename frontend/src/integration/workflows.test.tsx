@@ -22,6 +22,7 @@ import { Advisory } from './Common'
 import App from '../App'
 
 const mock = vi.hoisted(() => ({
+  mapEvents: vi.fn(),
   login: vi.fn(),
   logout: vi.fn(),
   restore: vi.fn(),
@@ -35,12 +36,15 @@ vi.mock('./session', async (original) => ({
   },
 }))
 vi.mock('react-leaflet', () => ({
-  MapContainer: () => null,
+  MapContainer: ({ children }: { children: React.ReactNode }) => (
+    <>{children}</>
+  ),
   TileLayer: () => null,
   CircleMarker: () => null,
+  Circle: () => null,
   Popup: () => null,
-  useMap: vi.fn(),
-  useMapEvents: vi.fn(),
+  useMap: () => ({ fitBounds: vi.fn() }),
+  useMapEvents: mock.mapEvents,
 }))
 vi.mock('recharts', () => ({
   BarChart: () => null,
@@ -189,6 +193,7 @@ it('retries the same confirmed SOS after API failure', async () => {
   expect(create.mock.calls[0][0]).toMatchObject({
     latitude: 12,
     longitude: 80,
+    gps_accuracy: 5,
     source: 'MANUAL_SOS',
     idempotency_key: expect.any(String),
   })
@@ -214,12 +219,10 @@ it('uses the authorized incident ID for cancellation even with AI unavailable', 
       <Route path="/victim/incident/:id" element={<Victim />} />
     </Routes>,
     {
-      incidents: vi
-        .fn()
-        .mockResolvedValue({
-          ...history,
-          items: [{ id, incident_code: 'Case', status: 'ACTIVE' }],
-        }),
+      incidents: vi.fn().mockResolvedValue({
+        ...history,
+        items: [{ id, incident_code: 'Case', status: 'ACTIVE' }],
+      }),
       incident: vi.fn().mockResolvedValue({ id, status: 'ACTIVE' }),
       timeline: async () => [],
       assessment: vi.fn().mockRejectedValue(Error()),
@@ -233,16 +236,14 @@ it('uses the authorized incident ID for cancellation even with AI unavailable', 
 })
 it('uses server fallback and translations', async () => {
   mount(<Advisory id={id} active />, {
-    assessment: vi
-      .fn()
-      .mockResolvedValue({
-        incident_id: id,
-        status: 'FALLBACK',
-        urgency_level: 'UNKNOWN',
-        translated_summary: { en: 'English summary', ta: 'சுருக்கம்' },
-        suggested_capabilities: [],
-        uncertainty_notes: 'Limited context',
-      }),
+    assessment: vi.fn().mockResolvedValue({
+      incident_id: id,
+      status: 'FALLBACK',
+      urgency_level: 'UNKNOWN',
+      translated_summary: { en: 'English summary', ta: 'சுருக்கம்' },
+      suggested_capabilities: [],
+      uncertainty_notes: 'Limited context',
+    }),
   })
   await screen.findByText(/FALLBACK · UNKNOWN/)
   fireEvent.change(screen.getByLabelText('Summary language'), {
@@ -485,4 +486,29 @@ it('uses the authenticated account for contacts and device registration', async 
   expect(calls.every((c) => c.headers.Authorization === 'Bearer test')).toBe(
     true,
   )
+})
+it('never sends the initial view or an unconfirmed manual pin', async () => {
+  const create = vi.fn().mockRejectedValue(Error())
+  mount(<Victim />, { create })
+  const sos = screen.getByText('SOS') as HTMLButtonElement
+  expect(sos.disabled).toBe(true)
+  act(() =>
+    mock.mapEvents.mock.calls
+      .at(-1)![0]
+      .click({ latlng: { wrap: () => ({ lat: 12.98, lng: 80.19 }) } }),
+  )
+  expect(sos.disabled).toBe(true)
+  expect(screen.queryByRole('link', { name: /View confirmed/ })).toBeNull()
+  fireEvent.click(screen.getByText(/Confirm pin ·/))
+  const link = screen.getByRole('link', { name: /View confirmed/ })
+  expect(link.getAttribute('href')).toBe(
+    'https://www.google.com/maps/search/?api=1&query=12.98%2C80.19',
+  )
+  fireEvent.click(sos)
+  await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+  expect(create.mock.calls[0][0]).toMatchObject({
+    latitude: 12.98,
+    longitude: 80.19,
+    gps_accuracy: undefined,
+  })
 })
