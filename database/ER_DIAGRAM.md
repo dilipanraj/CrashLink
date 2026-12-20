@@ -23,6 +23,10 @@ erDiagram
         uuid id PK
         uuid reported_by FK
         uuid victim_user_id FK
+        double latitude "nullable pair"
+        double longitude "nullable pair"
+        varchar location_source
+        timestamptz location_recorded_at "nullable"
     }
     incident_locations {
         uuid id PK

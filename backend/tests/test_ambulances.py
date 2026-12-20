@@ -138,6 +138,7 @@ def demo(engine):
                     severity_reasons=[],
                     latitude=1,
                     longitude=2,
+                    location_source="GPS", location_recorded_at=utcnow(),
                     idempotency_key=i.hex,
                     status="ACTIVE",
                 )
@@ -435,3 +436,30 @@ def test_idempotency_key_and_stale_tracking(demo):
         admin.transition(dispatch.id, "CANCELLED")
         assert admin.reserve(d.iid, d.uid, key).id == dispatch.id
         assert admin.reserve(d.iid, d.uid, uuid4()).id != dispatch.id
+
+
+@pytest.mark.parametrize("source", ["UNAVAILABLE", "LEGACY"])
+def test_location_gate(demo, source):
+    d = demo
+    with d.sessions.begin() as db:
+        incident = db.get(Incident, d.iid)
+        incident.location_source = source
+        incident.location_recorded_at = None
+        if source == "UNAVAILABLE":
+            incident.latitude = incident.longitude = None
+        db.flush()
+        service = AmbulanceService(db, d.admin)
+        for action in (lambda: service.nearby(d.iid), lambda: service.reserve(d.iid),
+                       lambda: service.reserve(d.iid, d.uid),
+                       lambda: AmbulanceService(db, d.victim).reserve(d.iid, automatic=True)):
+            with pytest.raises(DispatchError) as err:
+                action()
+            assert (err.value.code, err.value.status) == ("LOCATION_REQUIRED", 409)
+        assert db.scalar(select(func.count()).select_from(Dispatch)) == 0
+        assert db.get(Ambulance, d.uid).status == "AVAILABLE"
+        incident.latitude, incident.longitude = 1, 2
+        incident.location_source = "MANUAL"
+        incident.location_recorded_at = utcnow() - timedelta(minutes=10)
+        db.flush()
+        dispatch = service.reserve(d.iid, d.uid)
+        assert service.reserve(d.iid, d.uid).id == dispatch.id

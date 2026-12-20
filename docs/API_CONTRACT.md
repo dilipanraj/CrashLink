@@ -21,7 +21,7 @@ Paths are relative to `/api/v1` except the WebSocket path.
 | POST | `/incidents/{id}/confirm` | validated state transitions.  |
 | POST | `/incidents/{id}/cancel` | validated state transitions.  |
 | POST | `/incidents/{id}/resolve` | validated state transitions.  |
-| PATCH | `/incidents/{id}/location` | Authorized GPS update. |
+| PATCH | `/incidents/{id}/location` | Authorized incident location update. |
 | GET | `/incidents/{id}/timeline` | Ordered events. |
 | POST | `/incidents/{id}/ai-assess` | authorized trigger and latest validated result.  |
 | GET | `/incidents/{id}/ai-assessment` | authorized trigger and latest validated result.  |
@@ -71,12 +71,16 @@ HTTP 200 success; 201 created; 400 invalid request; 401 unauthenticated; 403 for
 
 IDs below are placeholders.
 
-### POST /api/v1/incidents (example for confirmed simulated crash; agree how pending confirmation is represented, e.g. create POSSIBLE_CRASH then /confirm).
+### POST /api/v1/incidents (simulated crash with a GPS fix)
+
+A simulated crash starts as POSSIBLE_CRASH. Use the authorized confirm endpoint to activate it.
 
 ```json
 {
   "incident_type": "ROAD_ACCIDENT",
   "source": "SIMULATED_CRASH",
+  "location_source": "GPS",
+  "recorded_at": "2026-12-20T01:40:00Z",
   "latitude": 13.01,
   "longitude": 80.185,
   "gps_accuracy": 15,
@@ -96,7 +100,7 @@ IDs below are placeholders.
   "data": {
     "id": "incident-uuid",
     "incident_code": "CL-2026-0001",
-    "status": "ACTIVE",
+    "status": "POSSIBLE_CRASH",
     "demo_mode": true
   }
 }
@@ -118,7 +122,9 @@ IDs below are placeholders.
 {
   "latitude": 13.01,
   "longitude": 80.185,
-  "accuracy": 12
+  "accuracy": 12,
+  "location_source": "GPS",
+  "recorded_at": "2026-12-20T01:40:00Z"
 }
 ```
 
@@ -353,3 +359,33 @@ Example synthetic points entry for Leaflet
 ```
 
 Use the disposable PostgreSQL instructions above for the full suite. The tests use generated fixtures and never require live data.
+
+
+## Phase 6B incident location contract
+
+These shapes apply once the compatible backend and frontend readers are in place and revision `0002_incident_location` has been approved and applied. Keep unknown-location writes disabled until that rollout. See the [integration handoff](phase6b/INTEGRATION.md) and [migration SQL](phase6b/upgrade.sql).
+
+| `location_source` | Coordinates | `recorded_at` | Accuracy |
+| --- | --- | --- | --- |
+| `UNAVAILABLE` | Both omitted or null | Omitted or null | Omitted or null |
+| `GPS` | Both required | Device capture time with timezone | Optional measured metres |
+| `MANUAL` | Both required | Explicit confirmation time with timezone | Omitted or null |
+| `LEGACY` | Preserved historical pair | Null | Existing value or null |
+
+- POST /incidents accepts UNAVAILABLE, GPS and MANUAL. LEGACY is response-only. Keep the source and idempotency key independent from the location source. Create UNAVAILABLE reports without placeholder coordinates or a location-history row.
+- PATCH /incidents/{id}/location accepts GPS and MANUAL for authorized, open incidents only. Use `gps_accuracy` on creation and `accuracy` on PATCH. Validate finite coordinates in range, nonnegative finite accuracy and timezone-aware capture times. Check GPS freshness at ingestion and reject out-of-order fixes. A failed refresh may leave an existing confirmed pin in place.
+- Incident reads retain existing fields. Latitude and longitude are nullable as a pair. Include `location_source` and nullable `recorded_at` from `location_recorded_at`. Keep existing location privacy and assignment filters. Clients render no marker or map link for a missing pin.
+- After authorization and state checks, return HTTP 409 with `error_code: "LOCATION_REQUIRED"` when a new location-dependent dispatch or match has no GPS or manually confirmed pin. Preserve permitted existing assignment reads and transitions. Trigger responder matching idempotently after an eligible activation or first confirmed pin.
+- Preserve historical LEGACY pins, completed dispatches and analytics. Eligible incidents without coordinates still contribute to incident totals. Hotspots require valid coordinates. Keep emergency notification delivery simulated.
+
+Example request for an immediate SOS without a GPS fix.
+
+```json
+{
+  "incident_type": "ROAD_ACCIDENT",
+  "source": "MANUAL_SOS",
+  "location_source": "UNAVAILABLE",
+  "demo_mode": true,
+  "idempotency_key": "client-generated-unique-uuid"
+}
+```
