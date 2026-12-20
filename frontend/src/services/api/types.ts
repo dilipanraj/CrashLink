@@ -39,16 +39,38 @@ export type Source = 'MANUAL_SOS' | 'SIMULATED_CRASH' | 'WITNESS_REPORT'
 export type IncidentType =
   'ROAD_ACCIDENT' | 'MEDICAL_EMERGENCY' | 'OTHER_EMERGENCY'
 export type Status = 'POSSIBLE_CRASH' | 'ACTIVE' | 'CANCELLED' | 'RESOLVED'
-export type IncidentInput = Point & {
+export type ConfirmedFix = Point & {
+  location_source: 'GPS' | 'MANUAL'
+  recorded_at: string
+  accuracy?: number
+}
+type IncidentLocationInput =
+  | (Point & {
+      location_source?: 'GPS' | 'MANUAL'
+      recorded_at?: string
+      gps_accuracy?: number
+    })
+  | {
+      location_source: 'UNAVAILABLE'
+      latitude?: null
+      longitude?: null
+      recorded_at?: null
+      gps_accuracy?: null
+    }
+export type IncidentInput = IncidentLocationInput & {
   incident_type: IncidentType
   source: Source
   demo_mode: true
   idempotency_key: string
-  gps_accuracy?: number
   description?: string
   reported_victim_count?: number
 }
-export interface Incident extends Point {
+export interface Incident {
+  latitude: number | null
+  longitude: number | null
+  location_source?: 'GPS' | 'MANUAL' | 'LEGACY' | 'UNAVAILABLE'
+  recorded_at?: string | null
+  gps_accuracy?: number | null
   id: string
   dispatch_id?: string
   incident_code: string
@@ -83,8 +105,27 @@ export interface Invitation {
   status: ResponderStatus
   incident_location?: Point
   assigned_role?: string
-  approximate_area?: string
-  safety_checklist_confirmed: boolean
+  approximate?: Point & { radius_m: number }
+  urgency_level: Severity
+}
+export interface InvitationWire {
+  response_id: string
+  incident_id: string
+  incident_type: IncidentType
+  urgency_level: Severity
+  status: ResponderStatus
+  assigned_role:
+    'SCENE_SAFETY' | 'TRAINED_FIRST_AID_SUPPORT' | 'EMS_COORDINATION' | null
+  location: Point & { radius_m: number }
+  exact_location?: Point | null
+}
+export interface AlertRecord {
+  id: string
+  incident_id: string
+  channel: 'IN_APP' | 'MOCK_SMS' | 'TWILIO_TEST'
+  message: string
+  status: 'PENDING' | 'SENT' | 'FAILED' | 'SIMULATED'
+  created_at: string
 }
 export type AmbulanceStatus = 'AVAILABLE' | 'RESERVED' | 'BUSY' | 'OFFLINE'
 export interface Unit {

@@ -8,6 +8,7 @@ import type { Location, Language } from '../services/api/types'
 import { useAccount } from './session'
 import { useAction, useRead, useStale } from './hooks'
 import { isAxiosError } from 'axios'
+import { coordinatePair } from '../services/api/compatibility'
 
 export function Feedback({
   state,
@@ -25,7 +26,9 @@ export function Feedback({
           ? 'Hospital must confirm arrival first.'
           : code === 'ACCEPTED_HOSPITAL_REQUIRED'
             ? 'Awaiting hospital acceptance.'
-            : 'Request unavailable. Check access and connection, then retry.'}
+            : code === 'LOCATION_REQUIRED'
+              ? 'Awaiting confirmed incident coordinates.'
+              : 'Request unavailable. Check access and connection, then retry.'}
     </p>
   ) : state.isPending ? (
     <p role="status">Waiting for server…</p>
@@ -142,8 +145,8 @@ export function Tracking({
   const d = query.data
   const expired = useStale(d?.location_updated_at)
   const pins: Pin[] = []
-  if (d?.incident_location)
-    pins.push({ ...d.incident_location, label: 'Incident' })
+  const scene = coordinatePair(d?.incident_location)
+  if (scene) pins.push({ ...scene, label: 'Incident' })
   if (d?.ambulance_location && !d.stale && !expired)
     pins.push({
       ...d.ambulance_location,

@@ -2,18 +2,31 @@ import { Heading } from '../components/Workspace'
 import { Radio, History as HistoryIcon, HeartPulse } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Link, useLocation, useNavigate, useParams } from 'react-router-dom'
-import { useAccount } from './session'
+import { useAccount, useIncidentSubscription } from './session'
 import { Action, Advisory, Feedback, MapPanel, Share, Tracking } from './Common'
 import { useAction, useHistory, useRead, useStale } from './hooks'
-import { gps } from './location'
+import { fresh, gps } from './location'
 import { FixDetails } from './MapPanel'
-import type { IncidentInput, Point, Source } from '../services/api/types'
+import {
+  alertDelivery,
+  confirmedIncident,
+  incidentPoint,
+} from '../services/api/compatibility'
+import { locationV2 } from '../services/api/client'
+import type {
+  ConfirmedFix,
+  Incident,
+  IncidentInput,
+  Point,
+  Source,
+} from '../services/api/types'
 
 function IncidentView({ id }: { id: string }) {
   const { api } = useAccount()
   const query = useRead(['incident', id], () => api.incident(id))
   const incident = query.data
   const timeline = useRead(['timeline', id], () => api.timeline(id), !!incident)
+  useIncidentSubscription(incident?.id)
   if (!incident) return <Feedback state={query} />
   const active = incident.status === 'ACTIVE'
   const dispatch =
@@ -40,17 +53,8 @@ function IncidentView({ id }: { id: string }) {
             Cancel incident
           </Action>
         )}
-        {active && (
-          <>
-            <Share
-              send={({ latitude, longitude, accuracy }) =>
-                api.track(id, { latitude, longitude, accuracy })
-              }
-            />
-            <MapPanel pins={[{ ...incident, label: 'Incident' }]} />
-            {dispatch && <Tracking id={dispatch} />}
-          </>
-        )}
+        <SceneLocation key={incident.id} incident={incident} />
+        {active && dispatch && <Tracking id={dispatch} />}
       </section>
       <div className="space-y-4">
         <section className="panel">
@@ -65,9 +69,163 @@ function IncidentView({ id }: { id: string }) {
             ))}
           </ol>
         </section>
+        <IncidentAlerts id={id} />
         <Advisory id={id} active={active} />
       </div>
     </div>
+  )
+}
+
+function IncidentAlerts({ id }: { id: string }) {
+  const { api } = useAccount()
+  const [offset, setOffset] = useState(0)
+  const alerts = useRead(['incident-alerts', id, offset], () =>
+    api.alerts(id, offset),
+  )
+  return (
+    <section className="panel">
+      <Heading icon={Radio}>Emergency alerts</Heading>
+      <Feedback state={alerts} />
+      {alerts.data?.total === 0 && <p>No alert records yet.</p>}
+      {alerts.data?.items.map((alert) => (
+        <div key={alert.id} className="item">
+          <strong>{alertDelivery(alert)}</strong>
+          <p>{alert.message}</p>
+        </div>
+      ))}
+      {(offset > 0 || (alerts.data?.total ?? 0) > 20) && (
+        <div className="row">
+          <button disabled={!offset} onClick={() => setOffset(offset - 20)}>
+            Previous
+          </button>
+          <button
+            disabled={offset + 20 >= (alerts.data?.total || 0)}
+            onClick={() => setOffset(offset + 20)}
+          >
+            Next
+          </button>
+        </div>
+      )}
+    </section>
+  )
+}
+
+function SceneLocation({ incident }: { incident: Incident }) {
+  const { api } = useAccount()
+  const [pin, setPin] = useState<Point>()
+  const [locating, setLocating] = useState(false)
+  const [error, setError] = useState('')
+  const job = useAction()
+  const currentScene = useRef(false)
+  useEffect(() => {
+    currentScene.current = true
+    return () => {
+      currentScene.current = false
+    }
+  }, [])
+  const point = incidentPoint(incident)
+  const open = ['ACTIVE', 'POSSIBLE_CRASH'].includes(incident.status)
+  function save(fix: ConfirmedFix) {
+    return api.track(incident.id, fix)
+  }
+  async function recoverGPS() {
+    setError('')
+    setLocating(true)
+    try {
+      const { location_updated_at, ...fix } = await gps()
+      if (!currentScene.current) return
+      await save({
+        ...fix,
+        location_source: 'GPS',
+        recorded_at: location_updated_at,
+      })
+      setPin(undefined)
+    } catch (e) {
+      setError(
+        e instanceof Error && /GPS|position|coordinates/i.test(e.message)
+          ? e.message
+          : 'Location update failed. Retry GPS or confirm a pin.',
+      )
+      throw e
+    } finally {
+      setLocating(false)
+    }
+  }
+  return (
+    <>
+      {!point && <p role="status">Incident location unavailable.</p>}
+      {point && incident.recorded_at && (
+        <p className="muted">
+          {incident.location_source === 'GPS'
+            ? 'GPS captured '
+            : 'Pin confirmed '}
+          <time dateTime={incident.recorded_at}>
+            {new Date(incident.recorded_at).toLocaleString()}
+          </time>
+          {incident.location_source === 'GPS' &&
+            (incident.gps_accuracy != null
+              ? ` · device estimate ±${incident.gps_accuracy} m`
+              : ' · accuracy unavailable')}
+        </p>
+      )}
+      {open && !confirmedIncident(incident) && (
+        <p>
+          Responder matching and ambulance dispatch are awaiting confirmed
+          coordinates.
+        </p>
+      )}
+      <MapPanel
+        pins={point ? [{ ...point, label: 'Incident' }] : []}
+        pick={open && !job.isPending ? setPin : undefined}
+      />
+      {open && (
+        <>
+          {incident.source !== 'WITNESS_REPORT' && (
+            <button
+              disabled={job.isPending || locating}
+              onClick={() => job.mutate(recoverGPS)}
+            >
+              {locating ? 'Locating…' : 'Update incident using GPS'}
+            </button>
+          )}
+          {pin && (
+            <button
+              disabled={job.isPending}
+              onClick={() =>
+                job.mutate(async () => {
+                  setError('')
+                  await save({
+                    ...pin,
+                    location_source: 'MANUAL',
+                    recorded_at: new Date().toISOString(),
+                  })
+                  setPin(undefined)
+                })
+              }
+            >
+              Confirm scene pin · {pin.latitude.toFixed(5)},{' '}
+              {pin.longitude.toFixed(5)}
+            </button>
+          )}
+          {error ? <p role="alert">{error}</p> : <Feedback state={job} />}
+          {incident.status === 'ACTIVE' &&
+            incident.source !== 'WITNESS_REPORT' &&
+            point && (
+              <Share
+                send={({ location_updated_at, ...fix }) =>
+                  location_updated_at
+                    ? save({
+                        ...fix,
+                        location_source: 'GPS',
+                        recorded_at: location_updated_at,
+                      })
+                    : Promise.reject(Error('GPS capture timestamp required'))
+                }
+              />
+            )}
+        </>
+      )}
+    </>
   )
 }
 
@@ -120,9 +278,14 @@ function Report({ witness }: { witness: boolean }) {
   const navigate = useNavigate()
   const [pin, pick] = useState<Point>()
   const [fix, setFix] = useState<
-    Point & { accuracy?: number; location_updated_at?: string }
+    Point & {
+      accuracy?: number
+      location_updated_at?: string
+      confirmed_at?: string
+    }
   >()
   const expired = useStale(fix?.location_updated_at)
+  const canReport = locationV2() || (!!fix && !expired)
   const [note, setNote] = useState('')
   const [description, describe] = useState('')
   const [count, setCount] = useState('')
@@ -135,16 +298,28 @@ function Report({ witness }: { witness: boolean }) {
     if (lock.current) return
     if (
       countdown &&
-      fix?.location_updated_at &&
-      Date.now() - Date.parse(fix.location_updated_at) > 60000
+      payload.location_source === 'GPS' &&
+      !fresh(Date.parse(payload.recorded_at || ''))
     ) {
       start(false)
-      setPending(undefined)
       setFix(undefined)
-      setNote(
-        'Location expired during simulation. Refresh GPS or select a pin.',
-      )
-      return
+      if (!locationV2()) {
+        setPending(undefined)
+        setNote(
+          'Location expired during simulation. Refresh GPS or select a pin.',
+        )
+        return
+      }
+      payload = {
+        incident_type: payload.incident_type,
+        source: payload.source,
+        demo_mode: true,
+        idempotency_key: payload.idempotency_key,
+        description: payload.description,
+        reported_victim_count: payload.reported_victim_count,
+        location_source: 'UNAVAILABLE',
+      }
+      setPending(payload)
     }
     lock.current = true
     start(false)
@@ -173,22 +348,32 @@ function Report({ witness }: { witness: boolean }) {
     )
   }
   function begin(source: Source) {
-    if (!fix || pending) return
-    if (
-      fix.location_updated_at &&
-      Date.now() - Date.parse(fix.location_updated_at) > 60000
-    ) {
-      setFix(undefined)
-      setNote('Refresh GPS before submitting.')
+    if (pending) return
+    const current =
+      fix &&
+      (!fix.location_updated_at || fresh(Date.parse(fix.location_updated_at)))
+        ? fix
+        : undefined
+    if (!current && !locationV2()) {
+      setNote(
+        'The current backend requires a confirmed location. Retry GPS or confirm a pin.',
+      )
       return
     }
+    request.current++
     const slot = 'cl.intent.' + user.id + '.' + source
     const key = sessionStorage.getItem(slot) || crypto.randomUUID()
     sessionStorage.setItem(slot, key)
     const payload: IncidentInput = {
-      latitude: fix.latitude,
-      longitude: fix.longitude,
-      gps_accuracy: fix.accuracy,
+      ...(current
+        ? ({
+            latitude: current.latitude,
+            longitude: current.longitude,
+            gps_accuracy: current.accuracy,
+            location_source: current.location_updated_at ? 'GPS' : 'MANUAL',
+            recorded_at: current.location_updated_at ?? current.confirmed_at,
+          } as const)
+        : ({ location_source: 'UNAVAILABLE' } as const)),
       incident_type: 'ROAD_ACCIDENT',
       source,
       demo_mode: true,
@@ -234,13 +419,13 @@ function Report({ witness }: { witness: boolean }) {
             <div className="row">
               <button
                 className="sos"
-                disabled={!fix || expired}
+                disabled={!canReport}
                 onClick={() => begin('MANUAL_SOS')}
               >
                 SOS
               </button>
               <button
-                disabled={!fix || expired}
+                disabled={!canReport}
                 onClick={() => begin('SIMULATED_CRASH')}
               >
                 Simulate crash · 15s
@@ -268,7 +453,10 @@ function Report({ witness }: { witness: boolean }) {
             <span>Use current GPS</span> · Locate Me
           </button>
           <p role="status">
-            {note || 'No confirmed location. Tap the map to place a pin.'}
+            {note ||
+              (locationV2()
+                ? 'No confirmed location. You can report now and confirm the scene later.'
+                : 'No confirmed location. Tap the map to place a pin.')}
           </p>
           {fix?.location_updated_at && (
             <FixDetails
@@ -323,7 +511,7 @@ function Report({ witness }: { witness: boolean }) {
             <button
               onClick={() => {
                 request.current++
-                setFix(pin)
+                setFix({ ...pin, confirmed_at: new Date().toISOString() })
                 pick(undefined)
                 setNote('Manually confirmed location')
               }}
@@ -353,8 +541,7 @@ function Report({ witness }: { witness: boolean }) {
               </label>
               <button
                 disabled={
-                  !fix ||
-                  expired ||
+                  !canReport ||
                   !description.trim() ||
                   (!!count && (!Number.isInteger(+count) || +count < 1))
                 }

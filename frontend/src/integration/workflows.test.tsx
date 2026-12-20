@@ -12,12 +12,21 @@ import { MemoryRouter, Routes, Route } from 'react-router-dom'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import axios from 'axios'
 import type { InternalAxiosRequestConfig } from 'axios'
-import { Account, authKey, subscribe } from './session'
+import {
+  Account,
+  authKey,
+  SocketToken,
+  subscribe,
+  useIncidentSubscription,
+} from './session'
 import { createApi, type Api } from '../services/api/client'
 import type { Role, Profile } from '../services/api/types'
 import Victim from './Victim'
 import Respond from './Respond'
 import Analytics from './Analytics'
+import ProfileView from './Profile'
+import { adaptInvitation } from '../services/api/compatibility'
+import type { InvitationWire } from '../services/api/types'
 import { Advisory } from './Common'
 import App from '../App'
 
@@ -68,6 +77,7 @@ const original = axios.defaults.adapter
 const history = { items: [], total: 0, offset: 0, limit: 20 }
 beforeEach(() => {
   vi.stubEnv('VITE_GOOGLE_MAPS_API_KEY', '')
+  vi.stubEnv('VITE_INCIDENT_LOCATION_V2', 'false')
 })
 afterEach(() => {
   vi.unstubAllEnvs()
@@ -386,7 +396,7 @@ it('authenticates before refresh and stops reconnecting after cleanup', () => {
   vi.stubGlobal('WebSocket', Socket)
   const cache = new QueryClient()
   const refresh = vi.spyOn(cache, 'invalidateQueries')
-  const stop = subscribe(cache, 'test', 'ws://localhost/ws/incidents')
+  const stop = subscribe(cache, 'test', id, 'ws://localhost/ws/incidents')
   const ws = sockets[0]
   ws.onopen!(new Event('open'))
   expect(ws.send).toHaveBeenCalledWith(
@@ -396,9 +406,15 @@ it('authenticates before refresh and stops reconnecting after cleanup', () => {
     ws.onmessage!(new MessageEvent('message', { data: JSON.stringify(data) }))
   receive({ event: 'AI_ASSESSMENT_COMPLETED' })
   expect(refresh).not.toHaveBeenCalled()
-  receive({ type: 'authenticated' })
-  receive({ event: 'AI_ASSESSMENT_COMPLETED' })
-  receive({ event: 'AMBULANCE_STATUS_UPDATED' })
+  receive({ event: 'AUTHENTICATED', data: { role: 'VICTIM' } })
+  expect(ws.send).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: 'subscribe', incident_id: id }),
+  )
+  expect(refresh).not.toHaveBeenCalled()
+  receive({ event: 'AUTHENTICATED', data: { incident_id: id, role: 'VICTIM' } })
+  receive({ event: 'AI_ASSESSMENT_COMPLETED', incident_id: 'unrelated' })
+  receive({ event: 'AI_ASSESSMENT_COMPLETED', incident_id: id })
+  receive({ event: 'AMBULANCE_STATUS_UPDATED', incident_id: id })
   expect(refresh).toHaveBeenCalledTimes(3)
   ws.onclose!(new CloseEvent('close'))
   vi.advanceTimersByTime(1000)
@@ -515,4 +531,379 @@ it('never sends the initial view or an unconfirmed manual pin', async () => {
     longitude: 80.19,
     gps_accuracy: undefined,
   })
+})
+
+const nullIncident = {
+  id,
+  status: 'ACTIVE',
+  source: 'MANUAL_SOS',
+  latitude: null,
+  longitude: null,
+  location_source: 'UNAVAILABLE',
+  recorded_at: null,
+  demo_mode: true,
+  incident_code: 'No pin case',
+}
+function incidentRoute() {
+  return (
+    <Routes>
+      <Route path="/" element={<Victim />} />
+      <Route path="/victim/incident/:id" element={<Victim />} />
+    </Routes>
+  )
+}
+it('submits an unavailable-location SOS only on the compatible API and shows honest alert states', async () => {
+  vi.stubEnv('VITE_INCIDENT_LOCATION_V2', 'true')
+  fix(true)
+  const calls = adapter((c) =>
+    c.url?.endsWith('/alerts')
+      ? {
+          ...history,
+          total: 3,
+          items: ['SIMULATED', 'PENDING', 'FAILED'].map((status) => ({
+            id: status,
+            status,
+            channel: 'MOCK_SMS',
+            message: 'Demo alert',
+          })),
+        }
+      : c.url?.endsWith('/timeline')
+        ? []
+        : c.url?.endsWith('/ai-assessment')
+          ? { status: 'FAILED', incident_id: id }
+          : c.method === 'post' || c.url === '/incidents/' + id
+            ? nullIncident
+            : history,
+  )
+  mount(incidentRoute(), createApi('fixture', new AbortController().signal))
+  fireEvent.click(screen.getByText('Use current GPS'))
+  await screen.findByText(/GPS unavailable/)
+  fireEvent.click(screen.getByRole('button', { name: 'SOS' }))
+  await screen.findByText('Incident location unavailable.')
+  screen.getByText(/awaiting confirmed coordinates/)
+  const payload = JSON.parse(calls.find((c) => c.method === 'post')!.data)
+  expect(payload).toMatchObject({
+    location_source: 'UNAVAILABLE',
+    idempotency_key: expect.any(String),
+  })
+  for (const key of ['latitude', 'longitude', 'recorded_at', 'gps_accuracy'])
+    expect(payload).not.toHaveProperty(key)
+  await screen.findByText('Simulated · no message sent')
+  screen.getByText('Pending')
+  screen.getByText('Failed')
+  expect(screen.queryByRole('link', { name: /Google Maps/ })).toBeNull()
+})
+
+it('recovers an incident with the actual GPS timestamp and then an explicitly confirmed pin', async () => {
+  vi.stubEnv('VITE_INCIDENT_LOCATION_V2', 'true')
+  const timestamp = Date.now() - 1500
+  vi.stubGlobal('navigator', {
+    ...navigator,
+    geolocation: {
+      getCurrentPosition: (ok: (p: unknown) => void) =>
+        ok({ timestamp, coords: { latitude: 12, longitude: 80, accuracy: 5 } }),
+    },
+  })
+  const calls = adapter((c) =>
+    c.url === '/incidents'
+      ? { ...history, items: [nullIncident] }
+      : c.url?.endsWith('/alerts')
+        ? history
+        : c.url?.endsWith('/timeline')
+          ? []
+          : nullIncident,
+  )
+  mount(incidentRoute(), createApi('fixture', new AbortController().signal))
+  fireEvent.click(await screen.findByText('No pin case · ACTIVE'))
+  fireEvent.click(await screen.findByText('Update incident using GPS'))
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === 'patch')).toHaveLength(1),
+  )
+  expect(JSON.parse(calls.find((c) => c.method === 'patch')!.data)).toEqual({
+    location_source: 'GPS',
+    latitude: 12,
+    longitude: 80,
+    accuracy: 5,
+    recorded_at: new Date(timestamp).toISOString(),
+  })
+  await waitFor(() =>
+    expect(
+      (screen.getByText('Update incident using GPS') as HTMLButtonElement)
+        .disabled,
+    ).toBe(false),
+  )
+  act(() =>
+    mock.mapEvents.mock.lastCall?.[0].click({
+      latlng: { wrap: () => ({ lat: 10, lng: 70 }) },
+    }),
+  )
+  await screen.findByText(/Confirm scene pin/)
+  expect(calls.filter((c) => c.method === 'patch')).toHaveLength(1)
+  fireEvent.click(screen.getByText(/Confirm scene pin/))
+  await waitFor(() =>
+    expect(calls.filter((c) => c.method === 'patch')).toHaveLength(2),
+  )
+  expect(JSON.parse(calls.filter((c) => c.method === 'patch')[1].data)).toEqual(
+    {
+      location_source: 'MANUAL',
+      latitude: 10,
+      longitude: 70,
+      recorded_at: expect.any(String),
+    },
+  )
+})
+
+it('guards unavailable submissions at the transport boundary while disabled', async () => {
+  const calls = adapter(() => ({}))
+  await expect(
+    createApi('fixture', new AbortController().signal).create({
+      location_source: 'UNAVAILABLE',
+      incident_type: 'ROAD_ACCIDENT',
+      source: 'MANUAL_SOS',
+      demo_mode: true,
+      idempotency_key: id,
+    }),
+  ).rejects.toThrow('confirmed location')
+  expect(calls).toHaveLength(0)
+})
+
+it('adapts actual responder wire fields and sends the backend response UUID on acceptance', async () => {
+  const responseId = '00000000-0000-4000-8000-000000000002'
+  const wire: InvitationWire = {
+    response_id: responseId,
+    incident_id: id,
+    incident_type: 'ROAD_ACCIDENT',
+    status: 'INVITED',
+    urgency_level: 'HIGH',
+    assigned_role: 'SCENE_SAFETY',
+    location: { latitude: 12, longitude: 80, radius_m: 200 },
+    exact_location: { latitude: 12.34, longitude: 80.1 },
+  }
+  expect(adaptInvitation(wire).incident_location).toBeUndefined()
+  expect(
+    adaptInvitation({ ...wire, status: 'ACCEPTED' }).incident_location,
+  ).toEqual(wire.exact_location)
+  expect(
+    adaptInvitation({ ...wire, status: 'COMPLETED' }).incident_location,
+  ).toBeUndefined()
+  const calls = adapter((c) =>
+    c.url?.endsWith('invitations')
+      ? { items: [wire], total: 1 }
+      : c.url?.endsWith('/accept')
+        ? { ...wire, status: 'ACCEPTED' }
+        : {},
+  )
+  mount(
+    <Respond />,
+    createApi('fixture', new AbortController().signal),
+    'RESPONDER',
+  )
+  await screen.findByText(/roughly 200 m/)
+  fireEvent.click(screen.getByRole('checkbox'))
+  fireEvent.click(screen.getByText('Accept'))
+  await waitFor(() =>
+    expect(
+      calls.some(
+        (c) => c.url === '/responder-responses/' + responseId + '/accept',
+      ),
+    ).toBe(true),
+  )
+  expect(JSON.parse(calls.find((c) => c.method === 'post')!.data)).toEqual({
+    safety_checklist_confirmed: true,
+  })
+})
+
+it('blocks a blank hospital rejection and submits a trimmed reason', async () => {
+  const calls = adapter((c) =>
+    c.url?.endsWith('/me') && c.url.includes('prealerts')
+      ? {
+          items: [
+            { id, status: 'PENDING', emergency_summary: 'Demo prealert' },
+          ],
+        }
+      : {},
+  )
+  mount(
+    <Respond />,
+    createApi('fixture', new AbortController().signal),
+    'HOSPITAL_STAFF',
+  )
+  const reject = (await screen.findByText('Reject')) as HTMLButtonElement
+  expect(reject.disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('Rejection reason'), {
+    target: { value: '   ' },
+  })
+  expect(reject.disabled).toBe(true)
+  fireEvent.change(screen.getByLabelText('Rejection reason'), {
+    target: { value: '  No beds  ' },
+  })
+  fireEvent.click(reject)
+  await waitFor(() =>
+    expect(calls.some((c) => c.method === 'patch')).toBe(true),
+  )
+  expect(JSON.parse(calls.find((c) => c.method === 'patch')!.data)).toEqual({
+    status: 'REJECTED',
+    rejection_reason: 'No beds',
+  })
+})
+
+it('uses account-scoped device requests and sends no client owner ID or token', async () => {
+  const calls = adapter((c) =>
+    c.method === 'get'
+      ? {
+          ...history,
+          total: 1,
+          items: [{ id, device_name: 'My browser', platform: 'WEB' }],
+        }
+      : {},
+  )
+  mount(
+    <ProfileView />,
+    createApi('account-fixture', new AbortController().signal),
+  )
+  await screen.findByText('My browser · WEB')
+  expect(calls[0]).toMatchObject({
+    url: '/devices',
+    params: { offset: 0, limit: 20 },
+  })
+  expect(calls[0].headers.Authorization).toBe('Bearer account-fixture')
+  fireEvent.change(screen.getByLabelText('Device name'), {
+    target: { value: '  Demo phone  ' },
+  })
+  fireEvent.click(screen.getByText('Register device'))
+  await waitFor(() => expect(calls.some((c) => c.method === 'post')).toBe(true))
+  expect(JSON.parse(calls.find((c) => c.method === 'post')!.data)).toEqual({
+    device_name: 'Demo phone',
+    platform: 'WEB',
+  })
+})
+
+it('switches subscriptions on incident and token changes and ignores obsolete sockets', () => {
+  vi.stubEnv('VITE_WS_URL', 'ws://localhost/ws/incidents')
+  const sockets: WebSocket[] = []
+  class Socket {
+    send = vi.fn()
+    close = vi.fn()
+    constructor() {
+      sockets.push(this as unknown as WebSocket)
+    }
+  }
+  vi.stubGlobal('WebSocket', Socket)
+  const cache = new QueryClient()
+  const refresh = vi.spyOn(cache, 'invalidateQueries')
+  function ActiveIncident({ incident }: { incident: string }) {
+    useIncidentSubscription(incident)
+    return null
+  }
+  const view = (token: string, incident: string) => (
+    <QueryClientProvider client={cache}>
+      <SocketToken.Provider value={token}>
+        <ActiveIncident incident={incident} />
+      </SocketToken.Provider>
+    </QueryClientProvider>
+  )
+  const page = render(view('old-token', id))
+  sockets[0].onopen!(new Event('open'))
+  page.rerender(view('refreshed-token', id))
+  expect(sockets[0].close).toHaveBeenCalled()
+  sockets[1].onopen!(new Event('open'))
+  expect(sockets[1].send).toHaveBeenCalledWith(
+    JSON.stringify({ type: 'auth', access_token: 'refreshed-token' }),
+  )
+  const other = '00000000-0000-4000-8000-000000000002'
+  page.rerender(view('refreshed-token', other))
+  expect(sockets[1].close).toHaveBeenCalled()
+  const frame = (data: object) =>
+    new MessageEvent('message', { data: JSON.stringify(data) })
+  sockets[1].onmessage!(
+    frame({ event: 'AUTHENTICATED', data: { role: 'VICTIM' } }),
+  )
+  expect(sockets[1].send).toHaveBeenCalledTimes(1)
+  sockets[2].onopen!(new Event('open'))
+  sockets[2].onmessage!(
+    frame({ event: 'AUTHENTICATED', data: { role: 'VICTIM' } }),
+  )
+  expect(sockets[2].send).toHaveBeenLastCalledWith(
+    JSON.stringify({ type: 'subscribe', incident_id: other }),
+  )
+  sockets[2].onmessage!(
+    frame({
+      event: 'AUTHENTICATED',
+      data: { role: 'VICTIM', incident_id: id },
+    }),
+  )
+  expect(refresh).not.toHaveBeenCalled()
+})
+
+it('requests token recovery once on auth closure and does not reconnect on denied access', () => {
+  vi.useFakeTimers()
+  const sockets: WebSocket[] = []
+  class Socket {
+    close = vi.fn()
+    constructor() {
+      sockets.push(this as unknown as WebSocket)
+    }
+  }
+  vi.stubGlobal('WebSocket', Socket)
+  const cache = new QueryClient()
+  const unauthorized = vi.fn()
+  const denied = vi.fn()
+  const close = subscribe(cache, 'fixture', id, 'ws://localhost/ws/incidents', {
+    unauthorized,
+    denied,
+  })
+  sockets[0].onclose!(new CloseEvent('close', { code: 4401 }))
+  sockets[0].onclose!(new CloseEvent('close', { code: 4401 }))
+  expect(unauthorized).toHaveBeenCalledTimes(1)
+  close?.()
+  const stop = subscribe(cache, 'fixture', id, 'ws://localhost/ws/incidents', {
+    unauthorized,
+    denied,
+  })
+  sockets[1].onclose!(new CloseEvent('close', { code: 4403 }))
+  vi.advanceTimersByTime(60000)
+  expect(sockets).toHaveLength(2)
+  expect(unauthorized).toHaveBeenCalledTimes(1)
+  expect(denied).toHaveBeenCalledTimes(2)
+  stop?.()
+})
+
+it('clears the device list during a session change and fetches only the new account', async () => {
+  const otherId = '00000000-0000-4000-8000-000000000002'
+  let sessionChanged: (
+    event: string,
+    value: { user: { id: string }; access_token: string } | null,
+  ) => void = () => {}
+  mock.restore.mockImplementation((cb) => {
+    sessionChanged = cb
+    cb('INITIAL_SESSION', { user: { id }, access_token: 'first-fixture' })
+    return { data: { subscription: { unsubscribe: vi.fn() } } }
+  })
+  window.history.replaceState(null, '', '/profile')
+  adapter((c) => {
+    const first = c.headers.Authorization === 'Bearer first-fixture'
+    return c.url === '/users/me'
+      ? { ...profile, id: first ? id : otherId }
+      : {
+          ...history,
+          items: [
+            {
+              id: first ? id : otherId,
+              device_name: first ? 'First device' : 'Second device',
+              platform: 'WEB',
+            },
+          ],
+          total: 1,
+        }
+  })
+  render(<App />)
+  await screen.findByText('First device · WEB')
+  act(() =>
+    sessionChanged('SIGNED_IN', {
+      user: { id: otherId },
+      access_token: 'second-fixture',
+    }),
+  )
+  expect(screen.queryByText('First device · WEB')).toBeNull()
+  await screen.findByText('Second device · WEB')
 })

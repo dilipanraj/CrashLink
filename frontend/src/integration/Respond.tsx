@@ -1,7 +1,7 @@
 import { Badge, Heading } from '../components/Workspace'
 import { Radio, Ambulance, ShieldCheck, Inbox, Building2 } from 'lucide-react'
 import { useState } from 'react'
-import { useAccount } from './session'
+import { useAccount, useIncidentSubscription } from './session'
 import { useRead, useAction, useStale } from './hooks'
 import { Action, Feedback, Share, MapPanel, Tracking } from './Common'
 import type {
@@ -19,10 +19,43 @@ const next: Partial<Record<DispatchStatus, DispatchStatus[]>> = {
   PATIENT_PICKED_UP: ['TRANSPORTING'],
   TRANSPORTING: ['COMPLETED'],
 }
+function LiveIncidentChoice({
+  ids,
+  selected,
+  select,
+}: {
+  ids: string[]
+  selected: string
+  select: (id: string) => void
+}) {
+  const unique = [...new Set(ids)]
+  if (unique.length < 2) return null
+  return (
+    <label>
+      Live incident
+      <select
+        value={unique.includes(selected) ? selected : unique[0]}
+        onChange={(e) => select(e.target.value)}
+      >
+        {unique.map((id) => (
+          <option key={id} value={id}>
+            Incident {id.slice(0, 8)}
+          </option>
+        ))}
+      </select>
+    </label>
+  )
+}
 function Driver() {
   const { api } = useAccount()
   const q = useRead(['unit'], api.unit)
   const dispatches = useRead(['dispatches'], api.dispatches)
+  const activeDispatches = dispatches.data?.filter((d) => !!next[d.status])
+  const [selected, select] = useState('')
+  useIncidentSubscription(
+    activeDispatches?.find((d) => d.incident_id === selected)?.incident_id ??
+      activeDispatches?.[0]?.incident_id,
+  )
   const u = q.data
   const expired = useStale(u?.location_updated_at)
   const job = useAction()
@@ -67,6 +100,11 @@ function Driver() {
       <section className="panel">
         <Heading icon={Radio}>My dispatches</Heading>
         <Feedback state={dispatches} />
+        <LiveIncidentChoice
+          ids={activeDispatches?.map((d) => d.incident_id) ?? []}
+          selected={selected}
+          select={select}
+        />
         {dispatches.data?.length === 0 && (
           <p className="muted">No dispatches yet.</p>
         )}
@@ -121,7 +159,12 @@ function Invite({ item: i }: { item: Invitation }) {
       </h3>
       {i.status === 'INVITED' ? (
         <>
-          <p>Approximate area · {i.approximate_area || 'Unavailable'}</p>
+          <p>
+            Approximate area ·{' '}
+            {i.approximate
+              ? `Within roughly ${i.approximate.radius_m} m`
+              : 'Unavailable'}
+          </p>
           <label>
             <input
               type="checkbox"
@@ -142,8 +185,7 @@ function Invite({ item: i }: { item: Invitation }) {
           </div>
         </>
       ) : (
-        step &&
-        i.safety_checklist_confirmed && (
+        step && (
           <>
             {i.incident_location && (
               <MapPanel
@@ -155,7 +197,7 @@ function Invite({ item: i }: { item: Invitation }) {
                 {step.replaceAll('_', ' ')}
               </Action>
               {i.status !== 'NEED_MORE_HELP' && (
-                <Action danger run={() => api.respond(i.id, 'escalate')}>
+                <Action danger run={() => api.escalate(i.id)}>
                   Need more help
                 </Action>
               )}
@@ -170,6 +212,14 @@ function Responder() {
   const { api } = useAccount()
   const q = useRead(['responder'], api.responder)
   const invites = useRead(['invites'], api.invitations)
+  const [selected, select] = useState('')
+  const active = invites.data?.filter(
+    (i) => !['DECLINED', 'COMPLETED', 'CANCELLED'].includes(i.status),
+  )
+  useIncidentSubscription(
+    active?.find((i) => i.incident_id === selected)?.incident_id ??
+      active?.[0]?.incident_id,
+  )
   const r = q.data
   return (
     <div className="split">
@@ -186,11 +236,7 @@ function Responder() {
               {r.is_available ? 'Go offline' : 'Go available'}
             </Action>
             {r.is_available && (
-              <Share
-                send={({ latitude, longitude, accuracy }) =>
-                  api.position('responders', { latitude, longitude, accuracy })
-                }
-              />
+              <Share send={(fix) => api.position('responders', fix)} />
             )}
           </>
         )}
@@ -198,6 +244,11 @@ function Responder() {
       <section className="panel">
         <Heading icon={Inbox}>Invitations</Heading>
         <Feedback state={invites} />
+        <LiveIncidentChoice
+          ids={active?.map((i) => i.incident_id) ?? []}
+          selected={selected}
+          select={select}
+        />
         {invites.data?.length === 0 && (
           <p className="muted">No invitations yet.</p>
         )}
@@ -261,10 +312,40 @@ function Capacity({ v }: { v: Availability }) {
     </form>
   )
 }
+function PrealertReject({ id }: { id: string }) {
+  const { api } = useAccount()
+  const [reason, setReason] = useState('')
+  return (
+    <div>
+      <label>
+        Rejection reason
+        <input
+          maxLength={1000}
+          value={reason}
+          onChange={(e) => setReason(e.target.value)}
+        />
+      </label>
+      <Action
+        disabled={!reason.trim()}
+        run={() => api.hospitalStatus(id, 'REJECTED', reason.trim())}
+      >
+        Reject
+      </Action>
+    </div>
+  )
+}
 function Hospital() {
   const { api } = useAccount()
   const q = useRead(['hospital'], api.hospital)
   const list = useRead(['prealerts'], api.prealerts)
+  const [selected, select] = useState('')
+  const active = list.data?.filter((a) =>
+    ['PENDING', 'ACCEPTED'].includes(a.status),
+  )
+  useIncidentSubscription(
+    active?.find((a) => a.incident_id === selected)?.incident_id ??
+      active?.[0]?.incident_id,
+  )
   const v = q.data?.availability
   return (
     <div className="grid gap-4 lg:grid-cols-2">
@@ -286,6 +367,11 @@ function Hospital() {
       <section className="panel">
         <Heading icon={Radio}>Hospital prealerts</Heading>
         <Feedback state={list} />
+        <LiveIncidentChoice
+          ids={active?.map((a) => a.incident_id) ?? []}
+          selected={selected}
+          select={select}
+        />
         {list.data?.length === 0 && <p className="muted">No prealerts yet.</p>}
         {list.data?.map((a) => (
           <div key={a.id} className="item">
@@ -296,9 +382,7 @@ function Hospital() {
                 <Action run={() => api.hospitalStatus(a.id, 'ACCEPTED')}>
                   Accept
                 </Action>
-                <Action run={() => api.hospitalStatus(a.id, 'REJECTED')}>
-                  Reject
-                </Action>
+                <PrealertReject id={a.id} />
               </div>
             )}
             {a.status === 'ACCEPTED' && (

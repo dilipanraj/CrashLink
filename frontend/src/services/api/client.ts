@@ -8,7 +8,9 @@ import type {
   Page,
   Timeline,
   Location,
-  Invitation,
+  InvitationWire,
+  ConfirmedFix,
+  AlertRecord,
   ResponderStatus,
   Unit,
   Dispatch,
@@ -21,6 +23,11 @@ import type {
   Metrics,
   Filters,
 } from './types'
+
+import { adaptInvitation, resourceId } from './compatibility'
+
+export const locationV2 = () =>
+  import.meta.env.VITE_INCIDENT_LOCATION_V2 === 'true'
 
 export function endpoint(value: string, socket = false) {
   const url = new URL(value, location.origin)
@@ -73,11 +80,7 @@ export function createApi(
     if (!Array.isArray(items)) throw Error('Invalid list')
     return items
   }
-  const id = (s: string) => {
-    if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(s))
-      throw Error('Invalid resource ID')
-    return s
-  }
+  const id = resourceId
   return {
     me: () => request<Profile>('/users/me'),
     profile: (
@@ -92,9 +95,16 @@ export function createApi(
       ),
     deleteContact: (key: string) =>
       request<void>('/contacts/' + id(key), 'DELETE'),
-    devices: () => list<Device>('/devices'),
-    registerDevice: (d: Pick<Device, 'device_name' | 'platform'>) =>
-      request<Device>('/devices', 'POST', d),
+    devices: (offset = 0) =>
+      request<Page<Device>>('/devices', 'GET', undefined, {
+        limit: 20,
+        offset,
+      }),
+    registerDevice: (d: { device_name: string; platform: 'WEB' }) =>
+      request<Device>('/devices', 'POST', {
+        device_name: d.device_name.trim(),
+        platform: 'WEB',
+      }),
     incidents: (offset = 0) =>
       request<Page<Incident>>('/incidents', 'GET', undefined, {
         limit: 20,
@@ -103,12 +113,36 @@ export function createApi(
     incident: (key: string) => request<Incident>('/incidents/' + id(key)),
     timeline: (key: string) =>
       list<Timeline>('/incidents/' + id(key) + '/timeline'),
-    create: (payload: IncidentInput) =>
-      request<Incident>('/incidents', 'POST', payload),
+    create: async (payload: IncidentInput) => {
+      const { location_source, recorded_at, ...legacy } = payload
+      if (!locationV2() && location_source === 'UNAVAILABLE')
+        throw Error('A confirmed location is required on this backend.')
+      return request<Incident>(
+        '/incidents',
+        'POST',
+        locationV2() ? { ...legacy, location_source, recorded_at } : legacy,
+      )
+    },
+    alerts: (key: string, offset = 0) =>
+      request<Page<AlertRecord>>(
+        '/incidents/' + id(key) + '/alerts',
+        'GET',
+        undefined,
+        { limit: 20, offset },
+      ),
+    myAlerts: (offset = 0) =>
+      request<Page<AlertRecord>>('/alerts/me', 'GET', undefined, {
+        limit: 20,
+        offset,
+      }),
     transition: (key: string, action: 'cancel' | 'confirm' | 'resolve') =>
       request<Incident>('/incidents/' + id(key) + '/' + action, 'POST'),
-    track: (key: string, loc: Location) =>
-      request<void>('/incidents/' + id(key) + '/location', 'PATCH', loc),
+    track: (key: string, { location_source, ...fix }: ConfirmedFix) =>
+      request<Incident>(
+        '/incidents/' + id(key) + '/location',
+        'PATCH',
+        locationV2() ? { ...fix, location_source } : fix,
+      ),
     assessment: (key: string) =>
       request<AIAssessment>('/incidents/' + id(key) + '/ai-assessment'),
     assess: (key: string) =>
@@ -121,29 +155,35 @@ export function createApi(
         verification_status: 'DEMO_VERIFIED' | 'PENDING' | 'REJECTED'
         is_available: boolean
       }>('/responders/me'),
-    invitations: () => list<Invitation>('/responders/me/invitations'),
+    invitations: async () =>
+      (await list<InvitationWire>('/responders/me/invitations')).map(
+        adaptInvitation,
+      ),
     available: (is_available: boolean) =>
       request<void>('/responders/me/availability', 'PATCH', { is_available }),
     position: (kind: 'responders' | 'ambulances', loc: Location) =>
       request<void>('/' + kind + '/me/location', 'PATCH', loc),
-    respond: (
-      key: string,
-      action: 'accept' | 'decline' | 'escalate',
-      safety = false,
-    ) => {
+    respond: (key: string, action: 'accept' | 'decline', safety = false) => {
       if (action === 'accept' && !safety) throw Error('Confirm scene safety')
-      return request<Invitation>(
+      return request<InvitationWire>(
         '/responder-responses/' + id(key) + '/' + action,
         'POST',
         action === 'accept' ? { safety_checklist_confirmed: true } : undefined,
+      ).then(adaptInvitation)
+    },
+    escalate: async (key: string) => {
+      const page = await request<{ items: InvitationWire[]; total: number }>(
+        '/responder-responses/' + id(key) + '/escalate',
+        'POST',
       )
+      return { ...page, items: page.items.map(adaptInvitation) }
     },
     responderStatus: (key: string, status: ResponderStatus) =>
-      request<Invitation>(
+      request<InvitationWire>(
         '/responder-responses/' + id(key) + '/status',
         'PATCH',
         { status },
-      ),
+      ).then(adaptInvitation),
     unit: () => request<Unit>('/ambulances/me'),
     unitStatus: (status: 'AVAILABLE' | 'OFFLINE') =>
       request<void>('/ambulances/me/availability', 'PATCH', { status }),
@@ -171,17 +211,30 @@ export function createApi(
       }),
     hospital: () => request<Hospital>('/hospitals/me'),
     capacity: (v: Availability) =>
-      request<Availability>('/hospitals/me/availability', 'PATCH', v),
+      request<Hospital>('/hospitals/me/availability', 'PATCH', v),
     prealerts: () => list<Prealert>('/hospital-prealerts/me'),
     prealert: (incident_id: string, hospital_id: string) =>
       request<Prealert>('/hospitals/prealert', 'POST', {
         incident_id,
         hospital_id,
       }),
-    hospitalStatus: (key: string, status: HospitalStatus) =>
-      request<Prealert>('/hospital-prealerts/' + id(key) + '/status', 'PATCH', {
-        status,
-      }),
+    hospitalStatus: async (
+      key: string,
+      status: HospitalStatus,
+      reason?: string,
+    ) => {
+      const rejection_reason = reason?.trim()
+      if (
+        status === 'REJECTED' &&
+        (!rejection_reason || rejection_reason.length > 1000)
+      )
+        throw Error('Enter a rejection reason of up to 1000 characters.')
+      return request<Prealert>(
+        '/hospital-prealerts/' + id(key) + '/status',
+        'PATCH',
+        status === 'REJECTED' ? { status, rejection_reason } : { status },
+      )
+    },
     analytics: <K extends keyof Metrics>(metric: K, filters: Filters) => {
       const load = (offset: number) =>
         request<Metrics[K]>('/analytics/' + metric, 'GET', undefined, {

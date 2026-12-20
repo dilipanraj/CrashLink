@@ -14,7 +14,7 @@ import {
 } from '@tanstack/react-query'
 import type { Session } from '@supabase/supabase-js'
 import { Workspace } from './components/Workspace'
-import { auth, authKey, Account, subscribe } from './integration/session'
+import { auth, authKey, Account, SocketToken } from './integration/session'
 import { createApi, type Api } from './services/api/client'
 import { homes, type Role } from './services/api/types'
 import { SignIn } from './integration/SignIn'
@@ -159,10 +159,6 @@ function SignedIn({
     () => createApi(session.access_token, controller.signal),
     [session.access_token, controller],
   )
-  useEffect(() => {
-    const stop = subscribe(cache, session.access_token)
-    return () => stop?.()
-  }, [cache, session.access_token])
   useEffect(
     () => () => {
       cache.clear()
@@ -171,15 +167,17 @@ function SignedIn({
   )
   return (
     <QueryClientProvider client={cache}>
-      <Portals
-        session={session}
-        api={api}
-        logout={() => {
-          controller.abort()
-          cache.clear()
-          logout()
-        }}
-      />
+      <SocketToken.Provider value={session.access_token}>
+        <Portals
+          session={session}
+          api={api}
+          logout={() => {
+            controller.abort()
+            cache.clear()
+            logout()
+          }}
+        />
+      </SocketToken.Provider>
     </QueryClientProvider>
   )
 }

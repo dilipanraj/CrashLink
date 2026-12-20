@@ -1,3 +1,4 @@
+import { useRef, useState } from 'react'
 import { useLocation } from 'react-router-dom'
 import { useAccount } from './session'
 import { useRead, useAction } from './hooks'
@@ -59,7 +60,14 @@ export default function Profile() {
   const { api, user } = useAccount()
   const contacts = useLocation().pathname === '/contacts'
   const list = useRead(['contacts'], api.contacts, contacts)
-  const devices = useRead(['devices'], api.devices, !contacts)
+  const [offset, setOffset] = useState(0)
+  const devices = useRead(
+    ['devices', user.id, offset],
+    () => api.devices(offset),
+    !contacts,
+  )
+  const registration = useAction()
+  const registering = useRef(false)
   const job = useAction()
   if (contacts)
     return (
@@ -111,9 +119,10 @@ export default function Profile() {
         </label>
         <button disabled={job.isPending}>Update profile</button>
       </form>
+      <Feedback state={job} />
       <h2>Devices</h2>
       <Feedback state={devices} />
-      {devices.data?.map((d) => (
+      {devices.data?.items.map((d) => (
         <p key={d.id}>
           {d.device_name} · {d.platform}
         </p>
@@ -122,19 +131,44 @@ export default function Profile() {
         className="row"
         onSubmit={(e) => {
           e.preventDefault()
-          const name = String(new FormData(e.currentTarget).get('name'))
-          job.mutate(() =>
-            api.registerDevice({ device_name: name, platform: 'WEB' }),
+          const form = e.currentTarget
+          const name = String(new FormData(form).get('name')).trim()
+          if (!name || registering.current) return
+          registering.current = true
+          registration.mutate(
+            () => api.registerDevice({ device_name: name, platform: 'WEB' }),
+            {
+              onSuccess: () => {
+                form.reset()
+                setOffset(0)
+              },
+              onSettled: () => {
+                registering.current = false
+              },
+            },
           )
         }}
       >
         <label>
           Device name
-          <input required name="name" />
+          <input required name="name" maxLength={120} />
         </label>
-        <button disabled={job.isPending}>Register device</button>
+        <button disabled={registration.isPending}>Register device</button>
       </form>
-      <Feedback state={job} />
+      <Feedback state={registration} />
+      {(offset > 0 || (devices.data?.total ?? 0) > 20) && (
+        <div className="row">
+          <button disabled={!offset} onClick={() => setOffset(offset - 20)}>
+            Previous
+          </button>
+          <button
+            disabled={offset + 20 >= (devices.data?.total || 0)}
+            onClick={() => setOffset(offset + 20)}
+          >
+            Next
+          </button>
+        </div>
+      )}
     </section>
   )
 }
